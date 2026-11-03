@@ -144,16 +144,26 @@ def get_model_zoo(random_state: int = 42) -> dict[str, BaseEstimator]:
     """
     models: dict[str, BaseEstimator] = {
         "Logistic Regression": LogisticRegression(
-            max_iter=1000, random_state=random_state
+            max_iter=1000, class_weight="balanced", random_state=random_state
         ),
         "KNN": KNeighborsClassifier(n_neighbors=7),
         "GaussianNB": GaussianNB(),
-        "Decision Tree": DecisionTreeClassifier(max_depth=6, random_state=random_state),
+        "Decision Tree": DecisionTreeClassifier(
+
+            max_depth=6, class_weight="balanced", random_state=random_state
+
+        ),
         "Random Forest": RandomForestClassifier(
-            n_estimators=200, max_depth=8, random_state=random_state
+            n_estimators=200,
+            max_depth=8,
+            class_weight="balanced",
+            random_state=random_state,
         ),
         "Extra Trees": ExtraTreesClassifier(
-            n_estimators=200, max_depth=8, random_state=random_state
+            n_estimators=200,
+            max_depth=8,
+            class_weight="balanced",
+            random_state=random_state,
         ),
         "AdaBoost": AdaBoostClassifier(n_estimators=100, random_state=random_state),
         "Gradient Boosting": GradientBoostingClassifier(
@@ -166,6 +176,7 @@ def get_model_zoo(random_state: int = 42) -> dict[str, BaseEstimator]:
             n_estimators=200,
             max_depth=5,
             learning_rate=0.05,
+            scale_pos_weight=4.22,
             eval_metric="logloss",
             random_state=random_state,
         ),
@@ -173,10 +184,21 @@ def get_model_zoo(random_state: int = 42) -> dict[str, BaseEstimator]:
             iterations=300,
             depth=6,
             learning_rate=0.05,
+            auto_class_weights="Balanced",
             verbose=0,
             random_seed=random_state,
         ),
-        "SVM": SVC(probability=True, kernel="rbf", random_state=random_state),
+        "SVM": SVC(
+
+            probability=True,
+
+            kernel="rbf",
+
+            class_weight="balanced",
+
+            random_state=random_state,
+
+        ),
     }
     return models
 
@@ -229,6 +251,7 @@ def create_smote_pipeline(
     categorical_indices: Sequence[int],
     random_state: int = 42,
     n_features: int | None = None,
+    enable_smote: bool = True,
 ) -> ImbPipeline:
     """Build imblearn Pipeline chaining in-fold SMOTE-NC with the classifier.
 
@@ -241,6 +264,9 @@ def create_smote_pipeline(
     Returns:
         ImbPipeline instance configuring SMOTE-NC and the classifier.
     """
+    if not enable_smote:
+        return ImbPipeline([("classifier", classifier)])
+
     cat_list = list(categorical_indices)
     if n_features is not None and len(cat_list) >= n_features:
         # If all features are categorical, fallback to RandomOverSampler
@@ -535,6 +561,7 @@ def run_benchmark_suite(
     n_splits: int = 5,
     random_state: int = 42,
     folds_train: pd.Series | np.ndarray | None = None,
+    enable_smote: bool = False,
 ) -> BenchmarkSuiteResult:
     """Execute end-to-end benchmark across all models with in-fold SMOTE-NC.
 
@@ -622,6 +649,7 @@ def run_benchmark_suite(
             categorical_indices=categorical_indices,
             random_state=random_state,
             n_features=x_tr_clean.shape[1],
+            enable_smote=enable_smote,
         )
 
         res = evaluate_model_cv_and_test(

@@ -96,6 +96,15 @@ def parse_args() -> argparse.Namespace:
         default=42,
         help="Random seed for reproducibility (default 42).",
     )
+    parser.add_argument(
+        "--enable-smote",
+        action="store_true",
+        default=False,
+        help=(
+            "Enable in-fold SMOTE-NC oversampling "
+            "(default False: pure clinical distribution)."
+        ),
+    )
     return parser.parse_args()
 
 
@@ -118,49 +127,33 @@ def load_patient_groups(
     """
     root = project_root if project_root is not None else Path.cwd()
 
-    if "PatientID" in df_train.columns:
-        train_pids = df_train["PatientID"].values
-        test_pids = (
-            df_test["PatientID"].values
-            if "PatientID" in df_test.columns
-            else np.arange(len(df_test))
-        )
-        return train_pids, test_pids
+    if "PatientID" in df_train.columns and "PatientID" in df_test.columns:
+        return df_train["PatientID"].values, df_test["PatientID"].values
 
-    # Check for mapping parquet file
-    map_candidates = [
-        mapping_path,
-        root / "data" / "processed" / "patient_id_mapping.parquet",
-    ]
-    for c in map_candidates:
-        if c is not None and Path(c).exists():
-            mapping_df = pd.read_parquet(c)
-            train_pids = mapping_df.loc[df_train.index, "PatientID"].values
-            test_pids = mapping_df.loc[df_test.index, "PatientID"].values
-            return train_pids, test_pids
-
-    # Fallback to workbook if mapping not found
     workbook_candidates = [
         root / "data" / "Kidit_Master_Baseline_V2.xlsx",
-        root.parent.parent
-        / "AGILAB_MedicalAI"
-        / "data"
-        / "Kidit_Master_Baseline_V2.xlsx",
-        root.parent.parent / "data" / "Kidit_Master_Baseline_V2.xlsx",
+        root.parent / "data" / "Kidit_Master_Baseline_V2.xlsx",
     ]
     for wb in workbook_candidates:
         if wb.exists():
-            cohort_df = load_longitudinal_cohort(wb)
-            train_pids = cohort_df.loc[df_train.index, "PatientID"].values
-            test_pids = cohort_df.loc[df_test.index, "PatientID"].values
-            return train_pids, test_pids
+            from agilab_lib.preprocessing import split_patient_cohort
 
-    # Fallback for synthetic/isolated test runs: use sample index
+            cohort_df = load_longitudinal_cohort(wb)
+            tr_raw, te_raw = split_patient_cohort(cohort_df, random_state=42)
+            if len(tr_raw) == len(df_train) and len(te_raw) == len(df_test):
+                return tr_raw["PatientID"].values, te_raw["PatientID"].values
+
+    folds_csv = root / "data" / "processed" / "train_cv_folds.csv"
+    if folds_csv.exists():
+        folds_df = pd.read_csv(folds_csv)
+        if len(folds_df) == len(df_train):
+            return folds_df["PatientID"].values, np.arange(len(df_test))
+
     return df_train.index.values, df_test.index.values
 
 
 def generate_markdown_report(
-    metrics_df: pd.DataFrame, n_train: int, n_test: int
+    metrics_df: pd.DataFrame, n_train: int, n_test: int, enable_smote: bool = False
 ) -> str:
     """Generate publication-ready Markdown summary of the benchmark results.
 
@@ -373,9 +366,14 @@ def main() -> int:
 
     # 4. Execute 11-Algorithm Benchmark
     scheme_str = f"{args.n_splits}-Fold Static CV"
+    resamp_str = (
+        "In-Fold SMOTE-NC"
+        if args.enable_smote
+        else "Pure Baseline with Native Class Weights"
+    )
     print(
         f"\n[Step 4/5] Executing 11-Model Benchmark Suite "
-        f"({scheme_str} + In-Fold SMOTE-NC)..."
+        f"({scheme_str} + {resamp_str})..."
     )
     models = get_model_zoo(random_state=args.random_state)
     results = run_benchmark_suite(
@@ -389,6 +387,7 @@ def main() -> int:
         n_splits=args.n_splits,
         random_state=args.random_state,
         folds_train=train_folds,
+        enable_smote=args.enable_smote,
     )
 
     metrics_df = results["metrics_df"]
@@ -425,7 +424,9 @@ def main() -> int:
     print(f"  [OK] Saved Reports Metrics CSV:     {reports_metrics_path}")
 
     # Save Markdown Summary
-    report_content = generate_markdown_report(metrics_df, len(x_train), len(x_test))
+    report_content = generate_markdown_report(
+        metrics_df, len(x_train), len(x_test), enable_smote=args.enable_smote
+    )
     summary_path = reports_dir / "benchmark_summary.md"
     with open(summary_path, "w", encoding="utf-8") as f:
         f.write(report_content)
