@@ -40,14 +40,22 @@ _Avoid_: Data cheating, future bias
 The evaluation subset ($N=1,112$) retained in its raw, unfiltered state to measure real-world clinical inference robustness against natural clinical artifacts and extreme conditions without data deletion.
 _Avoid_: Clean test set, filtered evaluation set
 
-**Clean-Slate Minimalist Preprocessing (極簡第一原理前處理體系)**:
-A transparent, industry-standard tabular preprocessing architecture based on Scikit-Learn `ColumnTransformer`. Continuous, ordinal, and discrete numerical biomarkers are transformed via median imputation and standard scaling; categorical features and clinical history flags are transformed via uniform binary/one-hot encoding. Drops zero-variance constants and bans fragile custom per-variable branches.
-_Avoid_: Heuristic pruning, multi-stage PCA outlier removal, variable-specific KNN imputation
+**Clean-Slate Preprocessing Pipeline (四類尺度前處理管線)**:
+A transparent, industry-standard tabular preprocessing architecture based on Scikit-Learn `ColumnTransformer`. Categorical features are encoded via uniform binary/one-hot encoding. Continuous, ordinal, and discrete numerical biomarkers are imputed via distance-weighted `KNNImputer(n_neighbors=5, weights="distance")`, with `DiscreteConstraintTransformer` enforcing strict discreteness (rounding and formulation snapping) on ordinal functional scales and discrete parameters (`CIC` snapped to {2.5, 3.0, 3.5}) without decimal leakage.
+_Avoid_: Heuristic pruning, multi-stage PCA outlier removal, unconstrained fractional imputation
 
 **Stratified Group 5-Fold Partitioning (分層分群五折交叉驗證)**:
 A pre-computed 5-fold cross-validation partition on the training set ($N=4,029$) constructed using `StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=42)`, where patient identifiers (`PatientID`) strictly define non-overlapping groups and 3-year mortality (`is_death_3yr`) enforces balanced event rates across all folds.
 _Avoid_: Dynamic on-the-fly cross-validation, unstratified patient grouping
 
-**11-Algorithm Benchmark Suite (11 演算法基準模型套件)**:
-A standardized evaluation battery of 11 diverse classifiers (CatBoost, LightGBM, XGBoost, Random Forest, Extra Trees, MLP, ResNet, FT-Transformer, Logistic Regression, etc.) trained on the rolling dynamic hemodialysis panel to benchmark discrimination, calibration, and clinical utility.
-_Avoid_: Single-model search, arbitrary model cherry-picking
+**11-Algorithm Benchmark Zoo (11 演算法基準模型庫)**:
+A standardized evaluation battery of 11 diverse baseline classifiers (Logistic Regression, KNN, GaussianNB, Decision Tree, Random Forest, Extra Trees, AdaBoost, Gradient Boosting, XGBoost, CatBoost, SVM) evaluated under stratified 5-fold cross-validation on pure clinical distribution to establish unadulterated baseline discrimination (ROC-AUC, PR-AUC) and calibration (Brier Score).
+_Avoid_: 11 MoE models, arbitrary model cherry-picking
+
+**Candidate Experts (候選專家模型)**:
+Top-performing individual classifiers selected from the 11-Algorithm Benchmark Zoo that exhibit Pareto-optimal performance across discrimination (ROC-AUC) and calibration (Brier Score), designated to serve as specialized prediction heads within a subsequent Mixture of Experts architecture.
+_Avoid_: Unfiltered model pool, arbitrary expert assignment
+
+**Mixture of Experts (MoE, 專家混合架構)**:
+A composite multi-expert architecture where a Gating Network dynamically assigns sample-level routing weights across 2–4 diverse Candidate Experts conditioned on individual patient clinical state, enabling specialized prognostic risk assessment across distinct sub-phenotypes.
+_Avoid_: 11 MoE models, homogeneous stacking
