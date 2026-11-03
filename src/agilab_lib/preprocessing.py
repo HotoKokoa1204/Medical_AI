@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Sequence
 
 import numpy as np
 import pandas as pd
+from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.compose import ColumnTransformer
-from sklearn.impute import SimpleImputer
+from sklearn.impute import KNNImputer
 from sklearn.model_selection import GroupShuffleSplit, StratifiedGroupKFold
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import FunctionTransformer, OneHotEncoder, StandardScaler
@@ -359,18 +360,82 @@ def quarantine_target_leakage(
     return candidate_features, quarantine_df, target
 
 
+class DiscreteConstraintTransformer(BaseEstimator, TransformerMixin):
+    """Enforce discrete and ordinal constraints on KNN-imputed numerical features.
+
+    Ensures that ordinal Functional Scales and Discrete prescription variables
+    do not retain fractional / continuous values post-imputation:
+    - education: rounded and clamped to [1, 5]
+    - genAssess: rounded and clamped to [1, 9]
+    - actAssess: rounded to nearest multiple of 10, clamped to [20, 100]
+    - Comorb_Count: rounded to non-negative integer [0, 33]
+    - HD_WS: rounded to integer [1, 4]
+    - CIC: mapped to nearest valid formulation in {2.5, 3.0, 3.5}
+    - ID_U, MD_U: rounded to non-negative integer
+    - Continuous features: left untouched
+    """
+
+    def __init__(self, feature_names: Sequence[str] | None = None) -> None:
+        self.feature_names = feature_names
+
+    def fit(self, X: Any, y: Any = None) -> DiscreteConstraintTransformer:  # noqa: N803
+        return self
+
+    def transform(self, X: Any) -> np.ndarray:  # noqa: N803
+        if isinstance(X, pd.DataFrame):
+            df = X.copy()
+        elif self.feature_names is not None:
+            df = pd.DataFrame(X, columns=list(self.feature_names))
+        else:
+            return np.asarray(X)
+
+        if "education" in df.columns:
+            df["education"] = df["education"].round().clip(1, 5)
+        if "genAssess" in df.columns:
+            df["genAssess"] = df["genAssess"].round().clip(1, 9)
+        if "actAssess" in df.columns:
+            df["actAssess"] = (df["actAssess"] / 10.0).round().clip(2, 10) * 10.0
+
+        if "Comorb_Count" in df.columns:
+            df["Comorb_Count"] = df["Comorb_Count"].round().clip(0, 33)
+        if "HD_WS" in df.columns:
+            df["HD_WS"] = df["HD_WS"].round().clip(1, 4)
+        if "ID_U" in df.columns:
+            df["ID_U"] = df["ID_U"].round().clip(lower=0)
+        if "MD_U" in df.columns:
+            df["MD_U"] = df["MD_U"].round().clip(lower=0)
+
+        if "CIC" in df.columns:
+            valid_cic = np.array([2.5, 3.0, 3.5])
+            df["CIC"] = df["CIC"].apply(
+                lambda val: valid_cic[np.argmin(np.abs(valid_cic - val))]
+            )
+
+        return df.values
+
+    def get_feature_names_out(self, input_features: Any = None) -> np.ndarray:
+        if input_features is not None:
+            return np.asarray(input_features, dtype=str)
+        if self.feature_names is not None:
+            return np.asarray(self.feature_names, dtype=str)
+        return np.array([])
+
+
 def build_preprocessor(
     numerical_cols: Sequence[str] | None = None,
     categorical_cols: Sequence[str] | None = None,
+    n_knn_neighbors: int = 5,
 ) -> ColumnTransformer:
-    """Build minimalist Scikit-Learn ColumnTransformer pipeline (ADR-0002).
+    """Build Scikit-Learn ColumnTransformer pipeline with KNN imputation.
 
-    Numerical features: SimpleImputer(median) + StandardScaler.
-    Categorical features: SimpleImputer + OneHotEncoder(drop='if_binary').
+    - Nominal: OneHotEncoder(drop='if_binary', handle_unknown='ignore').
+    - Numerical (Continuous, Ordinal, Discrete):
+      KNNImputer(weights='distance') -> DiscreteConstraintTransformer -> StandardScaler.
 
     Args:
         numerical_cols: List of numerical column names.
         categorical_cols: List of categorical column names.
+        n_knn_neighbors: Number of nearest neighbors for KNNImputer (default 5).
 
     Returns:
         Configured ColumnTransformer instance.
@@ -386,7 +451,17 @@ def build_preprocessor(
 
     num_pipeline = Pipeline(
         steps=[
-            ("imputer", SimpleImputer(strategy="median")),
+            (
+                "imputer",
+                KNNImputer(
+                    n_neighbors=n_knn_neighbors,
+                    weights="distance",
+                ),
+            ),
+            (
+                "constraint",
+                DiscreteConstraintTransformer(feature_names=num_cols),
+            ),
             ("scaler", StandardScaler()),
         ]
     )
