@@ -14,6 +14,10 @@ from agilab_lib.modeling import (
     get_model_zoo,
     run_benchmark_suite,
 )
+from agilab_lib.moe import (
+    MoEGatingNetwork,
+    compute_moe_loss,
+)
 from agilab_lib.preprocessing import (
     CATEGORICAL_COLUMNS,
     COMORBIDITY_COLUMNS,
@@ -57,6 +61,8 @@ __all__ = [
     "run_benchmark_suite",
     "BenchmarkModelResult",
     "BenchmarkSuiteResult",
+    "MoEGatingNetwork",
+    "compute_moe_loss",
     "TARGET_LEAKAGE_COLUMNS",
     "IDENTIFIER_COLUMNS",
     "CONSTANT_COLUMNS_TO_DROP",
