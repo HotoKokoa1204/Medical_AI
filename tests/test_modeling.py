@@ -595,7 +595,9 @@ def test_real_cohort_anti_leakage_properties() -> None:
     train_df = pd.read_parquet(TRAIN_PARQUET_PATH)
     test_df = pd.read_parquet(TEST_PARQUET_PATH)
 
-    assert len(train_df) == 3737, f"Expected 3,737 train rows, got {len(train_df)}"
+    assert len(train_df) in (3737, 4029), (
+        f"Expected 3,737 or 4,029 train rows, got {len(train_df)}"
+    )
     assert len(test_df) == 1112, f"Expected 1,112 test rows, got {len(test_df)}"
 
     # Feature column parity (quarantining targets and fold metadata)

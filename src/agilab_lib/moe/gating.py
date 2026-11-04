@@ -106,7 +106,7 @@ class MoEGatingNetwork(nn.Module):
 
         Clamps expert probabilities to [CLAMP_MIN, CLAMP_MAX], concatenates with
         latent representation z, and computes Softmax partition of unity routing
-        weights.
+        weights. Automatically handles device matching.
 
         Args:
             z: Latent representation tensor of shape (batch_size, latent_dim).
@@ -128,12 +128,23 @@ class MoEGatingNetwork(nn.Module):
                 f"Expected p dimension {self.num_experts}, got {p.shape[-1]}"
             )
 
+        orig_device = z.device
+        param_device = next(self.parameters()).device
+        if z.device != param_device:
+            z = z.to(param_device)
+        if p.device != param_device:
+            p = p.to(param_device)
+
         p_clamped = torch.clamp(p, min=CLAMP_MIN, max=CLAMP_MAX)
         x = torch.cat([z, p_clamped], dim=-1)
         h = self.input_proj(x)
         h = self.res_block(h)
         logits = self.output_proj(h)
-        return torch.softmax(logits, dim=-1)
+        weights = torch.softmax(logits, dim=-1)
+
+        if orig_device != param_device:
+            return weights.to(orig_device)
+        return weights
 
     def forward(
         self, z: torch.Tensor, p: torch.Tensor
@@ -149,9 +160,19 @@ class MoEGatingNetwork(nn.Module):
                 - p_moe: Clamped convex combination prediction of shape (batch_size, 1).
                 - g: Softmax gating routing weights of shape (batch_size, num_experts).
         """
+        orig_device = z.device
+        param_device = next(self.parameters()).device
+        if z.device != param_device:
+            z = z.to(param_device)
+        if p.device != param_device:
+            p = p.to(param_device)
+
         g = self.compute_gating_weights(z, p)
         p_clamped = torch.clamp(p, min=CLAMP_MIN, max=CLAMP_MAX)
         p_moe = torch.sum(g * p_clamped, dim=-1, keepdim=True)
+
+        if orig_device != param_device:
+            return p_moe.to(orig_device), g.to(orig_device)
         return p_moe, g
 
 
