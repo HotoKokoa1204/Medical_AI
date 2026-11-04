@@ -14,6 +14,13 @@ from agilab_lib.modeling import (
     get_model_zoo,
     run_benchmark_suite,
 )
+from agilab_lib.moe import (
+    TabularVAE,
+    compute_vae_loss,
+    identify_feature_types,
+    load_tabular_vae,
+    train_tabular_vae,
+)
 from agilab_lib.preprocessing import (
     CATEGORICAL_COLUMNS,
     COMORBIDITY_COLUMNS,
@@ -41,6 +48,11 @@ from agilab_lib.visualization import (
 )
 
 __all__ = [
+    "TabularVAE",
+    "compute_vae_loss",
+    "identify_feature_types",
+    "load_tabular_vae",
+    "train_tabular_vae",
     "load_longitudinal_cohort",
     "split_patient_cohort",
     "quarantine_target_leakage",
