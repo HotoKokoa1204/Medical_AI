@@ -40,6 +40,11 @@ MANIFEST
 data/*
 !data/**/.gitkeep
 !data/.gitkeep
+!data/processed/
+data/processed/*
+!data/processed/**/.gitkeep
+!data/processed/moe_predictions_oof.parquet
+!data/processed/moe_predictions_test.parquet
 
 # Jupyter Notebook
 .ipynb_checkpoints

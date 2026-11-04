@@ -22,7 +22,7 @@ from torch.utils.data import DataLoader, TensorDataset
 
 from agilab_lib.modeling import calculate_metrics, find_optimal_threshold
 from agilab_lib.moe.gating import MoEGatingNetwork, compute_moe_loss
-from agilab_lib.moe.vae import TabularVAE, load_tabular_vae
+from agilab_lib.moe.vae import EXCLUDED_COLUMNS, TabularVAE, load_tabular_vae
 
 logger = logging.getLogger(__name__)
 
@@ -42,45 +42,34 @@ DEFAULT_EXPERT_COLUMNS: list[str] = [
 ]
 
 # Quarantined metadata and target columns excluded from tabular VAE encoding
-EXCLUDED_TABULAR_COLUMNS: tuple[str, ...] = (
-    "is_death_3yr",
-    "is_death",
-    "PatientID",
-    "fold",
-    "year",
-    "record_id",
-    "index_date",
-    "報告年度",
-    "首次出現年度",
-    "醫療狀態",
-)
+EXCLUDED_TABULAR_COLUMNS: tuple[str, ...] = EXCLUDED_COLUMNS
 
 
 def resolve_path(path: str | Path) -> Path:
-    """Resolve file path across workspace, worktrees, and AGILAB directories.
+    """Resolve file path against current working directory or project root.
 
     Args:
         path: Relative or absolute path string or Path object.
 
     Returns:
-        Resolved existing Path object or the best candidate path.
+        Resolved existing Path object or candidate path relative to cwd.
     """
     p = Path(path)
     if p.is_absolute() and p.exists():
         return p
 
-    candidates = [
-        Path.cwd() / p,
-        Path(__file__).resolve().parents[3] / p,
-        Path(__file__).resolve().parents[3] / "AGILAB_MedicalAI" / p,
-        Path(__file__).resolve().parents[4] / "AGILAB_MedicalAI" / p,
-        Path(__file__).resolve().parents[5] / "AGILAB_MedicalAI" / p,
-    ]
-    for candidate in candidates:
-        if candidate.exists():
-            return candidate
+    # 1. Direct relative to current working directory
+    cwd_path = Path.cwd() / p
+    if cwd_path.exists():
+        return cwd_path
 
-    return Path.cwd() / p
+    # 2. Relative to project root (3 levels above src/agilab_lib/moe)
+    project_root = Path(__file__).resolve().parents[3]
+    project_path = project_root / p
+    if project_path.exists():
+        return project_path
+
+    return cwd_path
 
 
 def verify_zero_patient_leakage(
@@ -669,9 +658,18 @@ def run_moe_pipeline(
         metrics_optimal=result["metrics_optimal"],
     )
 
-    # If AGILAB_MedicalAI repository is present, mirror artifacts for integration
-    agilab_root = Path(__file__).resolve().parents[5] / "AGILAB_MedicalAI"
-    if agilab_root.exists() and agilab_root.is_dir():
+    # If upstream AGILAB_MedicalAI repo is present, mirror artifacts for integration
+    project_root = Path(__file__).resolve().parents[3]
+    agilab_root = next(
+        (
+            p / "AGILAB_MedicalAI"
+            for p in [project_root, *project_root.parents]
+            if (p / "AGILAB_MedicalAI").is_dir()
+            and (p / "AGILAB_MedicalAI") != project_root
+        ),
+        None,
+    )
+    if agilab_root is not None:
         agilab_oof = agilab_root / output_oof_path
         agilab_ckpt = agilab_root / output_checkpoint_path
         os.makedirs(agilab_oof.parent, exist_ok=True)

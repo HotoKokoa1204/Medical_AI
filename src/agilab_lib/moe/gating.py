@@ -93,6 +93,7 @@ class MoEGatingNetwork(nn.Module):
             nn.Dropout(dropout_rate),
         )
         self.res_block = ResidualBlock(hidden_dim=hidden_dim, dropout_rate=dropout_rate)
+        self.post_residual_dropout = nn.Dropout(dropout_rate)
         self.output_proj = nn.Linear(hidden_dim, num_experts)
 
         # Initialize output projection weights and biases:
@@ -139,6 +140,7 @@ class MoEGatingNetwork(nn.Module):
         x = torch.cat([z, p_clamped], dim=-1)
         h = self.input_proj(x)
         h = self.res_block(h)
+        h = self.post_residual_dropout(h)
         logits = self.output_proj(h)
         weights = torch.softmax(logits, dim=-1)
 

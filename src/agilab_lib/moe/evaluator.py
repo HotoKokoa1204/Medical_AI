@@ -104,15 +104,16 @@ def get_agilab_mirror_root() -> Path | None:
     Returns:
         Path to existing AGILAB_MedicalAI directory, or None if not found.
     """
-    candidates = [
-        Path(__file__).resolve().parents[5] / "AGILAB_MedicalAI",
-        Path(__file__).resolve().parents[4] / "AGILAB_MedicalAI",
-        Path(__file__).resolve().parents[3] / "AGILAB_MedicalAI",
-    ]
-    for c in candidates:
-        if c.exists() and c.is_dir() and c != Path.cwd():
-            return c
-    return None
+    project_root = Path(__file__).resolve().parents[3]
+    return next(
+        (
+            p / "AGILAB_MedicalAI"
+            for p in [project_root, *project_root.parents]
+            if (p / "AGILAB_MedicalAI").is_dir()
+            and (p / "AGILAB_MedicalAI") != project_root
+        ),
+        None,
+    )
 
 
 def mirror_artifact_to_agilab(source_path: str | Path, rel_path: str | Path) -> None:

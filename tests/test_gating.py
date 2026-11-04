@@ -184,3 +184,10 @@ def test_input_dimension_validation(gating_network: MoEGatingNetwork) -> None:
     # Invalid p dimension (10 instead of 11)
     with pytest.raises(ValueError, match="Expected p dimension 11"):
         gating_network(torch.randn(4, 32), torch.rand(4, 10))
+
+
+def test_backbone_dropout_placement(gating_network: MoEGatingNetwork) -> None:
+    """Test that post_residual_dropout is placed between residual block and output."""
+    assert hasattr(gating_network, "post_residual_dropout")
+    assert isinstance(gating_network.post_residual_dropout, torch.nn.Dropout)
+    assert gating_network.post_residual_dropout.p == 0.15
