@@ -12,6 +12,13 @@ from agilab_lib.moe.gating import (
     ResidualBlock,
     compute_moe_loss,
 )
+from agilab_lib.moe.vae import (
+    TabularVAE,
+    compute_vae_loss,
+    identify_feature_types,
+    load_tabular_vae,
+    train_tabular_vae,
+)
 
 __all__ = [
     "MoEGatingNetwork",
@@ -19,4 +26,9 @@ __all__ = [
     "compute_moe_loss",
     "CLAMP_MIN",
     "CLAMP_MAX",
+    "TabularVAE",
+    "compute_vae_loss",
+    "identify_feature_types",
+    "train_tabular_vae",
+    "load_tabular_vae",
 ]

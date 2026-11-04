@@ -15,8 +15,16 @@ from agilab_lib.modeling import (
     run_benchmark_suite,
 )
 from agilab_lib.moe import (
+    CLAMP_MAX,
+    CLAMP_MIN,
     MoEGatingNetwork,
+    ResidualBlock,
+    TabularVAE,
     compute_moe_loss,
+    compute_vae_loss,
+    identify_feature_types,
+    load_tabular_vae,
+    train_tabular_vae,
 )
 from agilab_lib.preprocessing import (
     CATEGORICAL_COLUMNS,
@@ -45,6 +53,16 @@ from agilab_lib.visualization import (
 )
 
 __all__ = [
+    "TabularVAE",
+    "compute_vae_loss",
+    "identify_feature_types",
+    "load_tabular_vae",
+    "train_tabular_vae",
+    "MoEGatingNetwork",
+    "ResidualBlock",
+    "compute_moe_loss",
+    "CLAMP_MIN",
+    "CLAMP_MAX",
     "load_longitudinal_cohort",
     "split_patient_cohort",
     "quarantine_target_leakage",
@@ -61,8 +79,6 @@ __all__ = [
     "run_benchmark_suite",
     "BenchmarkModelResult",
     "BenchmarkSuiteResult",
-    "MoEGatingNetwork",
-    "compute_moe_loss",
     "TARGET_LEAKAGE_COLUMNS",
     "IDENTIFIER_COLUMNS",
     "CONSTANT_COLUMNS_TO_DROP",
