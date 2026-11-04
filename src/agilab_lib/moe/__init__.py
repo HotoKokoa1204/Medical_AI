@@ -42,6 +42,10 @@ from agilab_lib.moe.vae import (
     load_tabular_vae,
     train_tabular_vae,
 )
+from agilab_lib.moe.visualization import (
+    plot_moe_gating_weights_distribution,
+    plot_moe_roc_pr_comparison,
+)
 
 __all__ = [
     "MoEGatingNetwork",
@@ -72,4 +76,6 @@ __all__ = [
     "generate_moe_benchmark_reports",
     "run_moe_evaluation_pipeline",
     "MoEEvaluationResult",
+    "plot_moe_roc_pr_comparison",
+    "plot_moe_gating_weights_distribution",
 ]

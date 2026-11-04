@@ -47,6 +47,22 @@
 2. **Optimal Decision Threshold Sensitivity Boost**: Operating at the OOF-calibrated optimal threshold ($T^* = 0.29$) increases test-set sensitivity from 58.9% to 72.6%, identifying high-risk patients while preserving specificity (89.9%).
 3. **Dynamic Routing Resilience**: Conditioning on the 32-dimensional Tabular VAE latent phenotype enables the Gating Network to dynamically allocate confidence to well-calibrated models while suppressing failing experts.
 
+## Clinical Visualizations & Subgroup Diagnostic Curves
+
+### ROC & Precision-Recall Performance Comparison
+![MoE ROC and PR Comparison](figures/moe_roc_pr_comparison.png)
+
+- **Discrimination (ROC-AUC)**: MoE achieves strong discrimination (0.9104) competitive with top individual models (CatBoost, Random Forest, SVM), outperforming single trees and GaussNB.
+- **Precision-Recall Dynamics (PR-AUC)**: MoE maintains PR-AUC of 0.7063 against prevalence, sustaining precision across high-sensitivity decision zones.
+- **Sensitivity at Calibrated Cutoff**: Switching to optimal cutoff $T^* = 0.29$ boosts sensitivity from 58.9% to 72.6%, preserving 89.9% specificity.
+
+### Clinical Subgroup Gating Weight Distribution & Phenotypic Routing
+![MoE Gating Weight Distribution](figures/moe_gating_weights_distribution.png)
+
+- **Overall Expert Allocation**: SVM anchors primary prognostic weight (54.91% mean allocation) complemented by Gradient Boosting (21.46%).
+- **Age Stratification Dynamics**: In younger cohorts (Q1), the Gate assigns over 65.0% weight to SVM. In older cohorts (Q4), routing diversifies across boosted ensembles (GB 28.5%, KNN 13.9%).
+- **Comorbidity Burden Stratification**: In low comorbidity burden (0-1), Gradient Boosting leads (30.14%) alongside SVM (24.36%) and KNN (17.64%). In severe multimorbid patients (3+), SVM surges to 74.67% to curb false positives.
+
 ## Anti-Leakage Audit Trail
 - [x] **Invariant 1**: VAE Latent dim $Z \in \mathbb{R}^{32}$.
 - [x] **Invariant 2**: Softmax partition of unity (weights sum to $1.0 \pm 10^{-5}$).
