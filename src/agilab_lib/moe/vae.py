@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
+from typing import Sequence
 
 import numpy as np
 import pandas as pd
@@ -21,6 +22,20 @@ import torch.nn.functional as F  # noqa: N812
 from torch.utils.data import DataLoader, TensorDataset
 
 logger = logging.getLogger(__name__)
+
+# Quarantined metadata and target columns excluded from tabular VAE encoding
+EXCLUDED_COLUMNS: tuple[str, ...] = (
+    "is_death_3yr",
+    "is_death",
+    "PatientID",
+    "fold",
+    "year",
+    "record_id",
+    "index_date",
+    "報告年度",
+    "首次出現年度",
+    "醫療狀態",
+)
 
 
 class TabularVAE(nn.Module):
@@ -266,6 +281,7 @@ def train_tabular_vae(
     batch_size: int = 64,
     lr: float = 1e-3,
     seed: int = 42,
+    excluded_columns: Sequence[str] | set[str] | None = None,
 ) -> tuple[TabularVAE, dict[str, list[float]]]:
     """Train Tabular VAE representation network and persist checkpoint.
 
@@ -280,6 +296,8 @@ def train_tabular_vae(
         batch_size: Mini-batch size for training (default 64).
         lr: Learning rate for Adam optimizer (default 1e-3).
         seed: Random seed for reproducibility (default 42).
+        excluded_columns: Optional sequence of metadata/target columns to quarantine
+            from tabular VAE encoding (defaults to EXCLUDED_COLUMNS).
 
     Returns:
         Tuple of (model, history) where model is the trained TabularVAE and
@@ -290,35 +308,22 @@ def train_tabular_vae(
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
 
-    # Resolve data path with fallbacks across repo layouts and worktrees
+    # Resolve data path against current directory or project root
     resolved_path = Path(data_path)
     if not resolved_path.is_absolute() and not resolved_path.exists():
-        candidates = [
-            Path.cwd() / resolved_path,
-            Path(__file__).resolve().parents[3] / resolved_path,
-            Path(__file__).resolve().parents[3] / "AGILAB_MedicalAI" / resolved_path,
-            Path(__file__).resolve().parents[4] / "AGILAB_MedicalAI" / resolved_path,
-        ]
-        for candidate in candidates:
-            if candidate.exists():
-                resolved_path = candidate
-                break
+        project_root = Path(__file__).resolve().parents[3]
+        if (project_root / resolved_path).exists():
+            resolved_path = project_root / resolved_path
+        else:
+            resolved_path = Path.cwd() / resolved_path
 
     df = pd.read_parquet(resolved_path)
 
     # Exclude metadata, target, and fold columns to extract raw tabular features
-    excluded_columns = {
-        "is_death_3yr",
-        "is_death",
-        "PatientID",
-        "fold",
-        "year",
-        "index_date",
-        "報告年度",
-        "首次出現年度",
-        "醫療狀態",
-    }
-    feature_cols = [c for c in df.columns if c not in excluded_columns]
+    quarantined = set(
+        excluded_columns if excluded_columns is not None else EXCLUDED_COLUMNS
+    )
+    feature_cols = [c for c in df.columns if c not in quarantined]
     feature_df = df[feature_cols]
 
     continuous_indices, binary_indices = identify_feature_types(

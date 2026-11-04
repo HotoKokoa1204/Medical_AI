@@ -194,3 +194,11 @@ def test_train_tabular_vae_pipeline(tmp_path: Path) -> None:
     orig_z = model.encode(x_test)
     loaded_z = loaded_model.encode(x_test)
     assert torch.allclose(orig_z, loaded_z, atol=1e-6)
+
+
+def test_excluded_columns_definition() -> None:
+    """Assert EXCLUDED_COLUMNS contains the quarantined metadata and target columns."""
+    from agilab_lib.moe.vae import EXCLUDED_COLUMNS
+
+    required = {"record_id", "PatientID", "year", "fold", "is_death_3yr", "is_death"}
+    assert required.issubset(set(EXCLUDED_COLUMNS))
