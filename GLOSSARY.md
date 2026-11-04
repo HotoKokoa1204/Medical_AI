@@ -59,3 +59,19 @@ _Avoid_: Unfiltered model pool, arbitrary expert assignment
 **Mixture of Experts (MoE, 專家混合架構)**:
 A composite multi-expert architecture where a Gating Network dynamically assigns sample-level routing weights across 2–4 diverse Candidate Experts conditioned on individual patient clinical state, enabling specialized prognostic risk assessment across distinct sub-phenotypes.
 _Avoid_: 11 MoE models, homogeneous stacking
+
+**Tabular VAE Representation (表格變分自動編碼器特徵表示)**:
+A continuous 32-dimensional latent representation ($Z \in \mathbb{R}^{32}$) extracted by a frozen unsupervised Variational Autoencoder from 143 raw mixed features, filtering sparse binary comorbidity noise and non-informative variances before gating allocation.
+_Avoid_: Raw tabular concatenation, uncompressed feature routing
+
+**Softmax Dynamic Gating Network (動態 Softmax 門控網絡)**:
+A deep neural routing module with residual connections and layer normalization that ingests the concatenated 43-dimensional representation ($[Z \in \mathbb{R}^{32} \parallel P \in \mathbb{R}^{11}]$) and outputs normalized expert weights satisfying the partition of unity ($\sum_{i=1}^{11} g_i = 1, g_i \ge 0$).
+_Avoid_: Hard routing, unnormalized score weighting, static ensemble averaging
+
+**Logit Clamping (Logit 數值截斷穩定化)**:
+An essential numerical bounding transformation truncating predicted model probabilities into the closed interval $[10^{-4}, 1 - 10^{-4}]$ prior to gating fusion and log-loss calculation, insulating against degenerate posterior saturation and numerical divergence ($\pm \infty$, `NaN`).
+_Avoid_: Unbounded probability fusion, arbitrary probability clipping
+
+**Convex Prediction Fusion (凸組合預測融合)**:
+The final sample-level prognostic risk probability computed as the exact linear convex combination $\hat{p} = \sum_{i=1}^{11} g_i p_i$, preserving rigorous probability calibration bounds and clinical white-box transparency.
+_Avoid_: Nonlinear stacking meta-classifier, heuristic weighted voting

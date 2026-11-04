@@ -3,8 +3,9 @@ Stage: Script
 Author: KafuuChino
 Date: 2026-11-04
 Description: Unified CLI runner for 5-Fold Stratified Group CV Gate Meta-Training,
-test-set generalization inference, and 7-metric clinical benchmark report generation
-following ADR-0003 and Tickets #14 and #15.
+test-set generalization inference, 7-metric clinical benchmark report generation,
+and publication-ready clinical visualization following ADR-0003 and Tickets
+#14, #15, #16.
 """
 
 from __future__ import annotations
@@ -14,13 +15,18 @@ import logging
 import sys
 from pathlib import Path
 
-# Add src to sys.path
+# Add src and project root to sys.path
 sys_path_root = Path(__file__).resolve().parent.parent / "src"
 if str(sys_path_root) not in sys.path:
     sys.path.insert(0, str(sys_path_root))
 
+repo_root = Path(__file__).resolve().parent.parent
+if str(repo_root) not in sys.path:
+    sys.path.insert(0, str(repo_root))
+
 from agilab_lib.moe.evaluator import run_moe_evaluation_pipeline  # noqa: E402
 from agilab_lib.moe.trainer import resolve_path, run_moe_pipeline  # noqa: E402
+from scripts.visualize_moe import generate_moe_visualizations  # noqa: E402
 
 logging.basicConfig(
     level=logging.INFO,
@@ -37,7 +43,9 @@ def parse_args() -> argparse.Namespace:
         Parsed CLI arguments namespace.
     """
     parser = argparse.ArgumentParser(
-        description="Unified MoE Gate Training and Test-Set Benchmark Suite."
+        description=(
+            "Unified MoE Gate Training, Test-Set Benchmark, and Visualization Suite."
+        )
     )
 
     # Training arguments
@@ -158,6 +166,24 @@ def parse_args() -> argparse.Namespace:
         help="Path where Markdown benchmark summary report will be saved.",
     )
     parser.add_argument(
+        "--roc-pr-figure-path",
+        type=str,
+        default="reports/figures/moe_roc_pr_comparison.png",
+        help="Destination path for publication ROC/PR comparison figure.",
+    )
+    parser.add_argument(
+        "--gating-figure-path",
+        type=str,
+        default="reports/figures/moe_gating_weights_distribution.png",
+        help="Destination path for clinical subgroup gating weight figure.",
+    )
+    parser.add_argument(
+        "--dpi",
+        type=int,
+        default=300,
+        help="Resolution in dots per inch for generated figures (default: 300).",
+    )
+    parser.add_argument(
         "--no-mirror",
         action="store_true",
         default=False,
@@ -233,13 +259,30 @@ def main() -> None:
         )
 
         logger.info(
-            "Successfully completed test-set evaluation and artifact generation!\n"
-            "Optimal Decision Cutoff: T*=%.2f\n"
-            "Test Default Metrics: %s\n"
-            "Test Optimal Metrics: %s",
+            "Step 3 & 4 Complete: Cutoff T*=%.2f | Acc=%.4f | Sens=%.4f | Spec=%.4f",
             eval_result["optimal_threshold"],
-            eval_result["metrics_default"],
-            eval_result["metrics_optimal"],
+            eval_result["metrics_optimal"]["accuracy"],
+            eval_result["metrics_optimal"]["sensitivity"],
+            eval_result["metrics_optimal"]["specificity"],
+        )
+
+        # Step 5: Clinical Subgroup Gating & Comparative Visualization
+        logger.info(
+            "Step 5: Generating publication-grade MoE clinical visualizations..."
+        )
+        fig_roc, fig_gate = generate_moe_visualizations(
+            moe_preds_path=args.output_test_path,
+            test_preds_path=args.test_preds_path,
+            test_data_path=args.test_data_path,
+            roc_pr_output_path=args.roc_pr_figure_path,
+            gating_output_path=args.gating_figure_path,
+            dpi=args.dpi,
+            mirror_to_agilab=not args.no_mirror,
+        )
+        logger.info(
+            "Step 5 Complete: Visualizations saved:\n  ROC/PR: %s\n  Gating: %s",
+            fig_roc,
+            fig_gate,
         )
 
 

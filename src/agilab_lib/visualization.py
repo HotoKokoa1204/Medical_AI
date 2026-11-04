@@ -24,6 +24,11 @@ from sklearn.metrics import (
     roc_curve,
 )
 
+from agilab_lib.moe.visualization import (
+    plot_moe_gating_weights_distribution,
+    plot_moe_roc_pr_comparison,
+)
+
 matplotlib.use("Agg")
 plt.rcParams["font.sans-serif"] = [
     "Microsoft JhengHei",
@@ -941,3 +946,16 @@ def plot_top_feature_importance(
         fig.savefig(p, dpi=dpi, bbox_inches="tight")
 
     return fig
+
+
+__all__ = [
+    "plot_scree",
+    "plot_pca_scatter",
+    "plot_pca_loadings_biplot",
+    "plot_t2_vs_spe",
+    "plot_benchmark_roc_curves",
+    "plot_benchmark_pr_curves",
+    "plot_top_feature_importance",
+    "plot_moe_roc_pr_comparison",
+    "plot_moe_gating_weights_distribution",
+]
