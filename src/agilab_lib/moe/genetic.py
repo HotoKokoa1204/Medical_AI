@@ -80,8 +80,16 @@ class Chromosome:
 
         Can be accessed as a property (`c.active_experts_count`) or called
         as a method (`c.active_experts_count()`).
+
+        Returns:
+            IntCallable representing the total count of active experts.
         """
         return IntCallable(sum(self.expert_mask))
+
+    @property
+    def mask_string(self) -> str:
+        """Return binary string representation of expert mask (e.g. '10100000000')."""
+        return "".join("1" if b else "0" for b in self.expert_mask)
 
     def __hash__(self) -> int:
         """Hash based on chromosome genome and objective fitness.

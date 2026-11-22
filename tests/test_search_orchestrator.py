@@ -8,23 +8,32 @@ evaluation protocol according to ADR-0005 and Ticket #21.
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
 from unittest.mock import MagicMock
 
-import numpy as np
-import pandas as pd
-import pytest
-import torch
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
-from agilab_lib.moe.evaluator import BASE_EXPERT_MODELS, DEFAULT_TEST_EXPERT_COLUMNS
-from agilab_lib.moe.genetic import Chromosome
-from agilab_lib.moe.search_orchestrator import (
+import numpy as np  # noqa: E402
+import pandas as pd  # noqa: E402
+import pytest  # noqa: E402
+import torch  # noqa: E402
+
+from agilab_lib.moe.evaluator import (  # noqa: E402
+    BASE_EXPERT_MODELS,
+    DEFAULT_TEST_EXPERT_COLUMNS,
+)
+from agilab_lib.moe.genetic import Chromosome  # noqa: E402
+from agilab_lib.moe.search_orchestrator import (  # noqa: E402
     GeneticArchitectureSearchOrchestrator,
     evaluate_champion_on_test,
     generate_champion_markdown_report,
     select_champion,
 )
-from agilab_lib.moe.trainer import DEFAULT_EXPERT_COLUMNS
-from agilab_lib.moe.vae_cache import DynamicVAELatentCache
+from agilab_lib.moe.trainer import DEFAULT_EXPERT_COLUMNS  # noqa: E402
+from agilab_lib.moe.vae_cache import DynamicVAELatentCache  # noqa: E402
 
 
 def _make_chromosome(
@@ -61,6 +70,14 @@ class FastMockEvaluator:
         self.constant_fitness = constant_fitness
 
     def evaluate(self, chromosome: Chromosome) -> tuple[float, float]:
+        """Evaluate mock fitness for a candidate chromosome.
+
+        Args:
+            chromosome: Candidate chromosome to evaluate.
+
+        Returns:
+            Tuple of (pr_auc, brier_score) fitness values.
+        """
         self.call_count += 1
         if self.constant_fitness is not None:
             fit = self.constant_fitness
@@ -303,7 +320,7 @@ def test_run_search_early_stopping() -> None:
     assert max_gen <= 3
 
 
-def test_history_dataframe_persistence(tmp_path) -> None:
+def test_history_dataframe_persistence(tmp_path: Path) -> None:
     """Assert history DataFrame can be saved to CSV and loaded losslessly."""
     orch = GeneticArchitectureSearchOrchestrator(
         population_size=4,
@@ -328,7 +345,11 @@ def test_history_dataframe_persistence(tmp_path) -> None:
 # ==============================================================================
 
 
-def test_evaluate_champion_on_test_end_to_end(synthetic_experiment_data) -> None:
+def test_evaluate_champion_on_test_end_to_end(
+    synthetic_experiment_data: tuple[
+        pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame
+    ],
+) -> None:
     """Verify champion test generalization evaluation and 7 clinical metrics."""
     df_train, df_folds, df_test, df_oof, df_test_preds = synthetic_experiment_data
 
@@ -419,7 +440,9 @@ def test_evaluate_champion_on_test_end_to_end(synthetic_experiment_data) -> None
 
 
 def test_evaluate_champion_invariant_6_label_mismatch_raises(
-    synthetic_experiment_data,
+    synthetic_experiment_data: tuple[
+        pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame
+    ],
 ) -> None:
     """Assert Invariant 6 violation raises RuntimeError when test labels mismatch."""
     df_train, df_folds, df_test, df_oof, df_test_preds = synthetic_experiment_data
@@ -446,7 +469,9 @@ def test_evaluate_champion_invariant_6_label_mismatch_raises(
 
 
 def test_evaluate_champion_zero_active_experts_raises(
-    synthetic_experiment_data,
+    synthetic_experiment_data: tuple[
+        pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame
+    ],
 ) -> None:
     """Assert ValueError when evaluating champion with zero active experts."""
     df_train, df_folds, df_test, df_oof, df_test_preds = synthetic_experiment_data
@@ -529,7 +554,7 @@ def test_generate_champion_markdown_report() -> None:
     assert "Quality Gate & Anti-Leakage Audit" in report
 
 
-def test_cli_argument_parsing(monkeypatch) -> None:
+def test_cli_argument_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify CLI argument parser in scripts/run_genetic_architecture_search.py."""
     from scripts.run_genetic_architecture_search import parse_args
 

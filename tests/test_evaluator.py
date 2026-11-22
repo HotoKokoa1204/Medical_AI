@@ -89,9 +89,10 @@ def mock_vae_cache(
 
     cache = MagicMock(spec=DynamicVAELatentCache)
 
-    def fake_get_latents(
+    def _fake_get_latents(
         latent_dim: int, device: str | torch.device | None = None
     ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Generate deterministic synthetic latents for train and test."""
         torch.manual_seed(42 + latent_dim)
         z_train = torch.randn(n_samples, latent_dim, dtype=torch.float32)
         z_test = torch.randn(20, latent_dim, dtype=torch.float32)
@@ -100,7 +101,7 @@ def mock_vae_cache(
             z_test = z_test.to(device)
         return z_train, z_test
 
-    cache.get_latents.side_effect = fake_get_latents
+    cache.get_latents.side_effect = _fake_get_latents
     return cache
 
 

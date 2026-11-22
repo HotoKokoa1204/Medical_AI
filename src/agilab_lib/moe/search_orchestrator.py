@@ -398,7 +398,7 @@ def generate_champion_markdown_report(result: dict[str, Any]) -> str:
     active_experts: list[str] = result["active_experts"]
 
     # Format expert mask
-    mask_str = "".join("1" if b else "0" for b in champion.expert_mask)
+    mask_str = champion.mask_string
 
     lines: list[str] = [
         "# AGILAB MedicalAI: Genetic Architecture Search Champion Summary",
@@ -571,6 +571,26 @@ class GeneticArchitectureSearchOrchestrator:
         """Evaluate Champion Chromosome on test cohort.
 
         Delegates to module-level evaluate_champion_on_test.
+
+        Args:
+            champion: Designated Champion Chromosome.
+            df_train: Training cohort tabular features DataFrame.
+            df_folds: Cross-validation fold assignment DataFrame.
+            df_test: Untouched test cohort tabular features DataFrame.
+            df_oof: Out-of-fold probability predictions from 11 baseline models.
+            df_test_preds: Test-set probability predictions from 11 baseline models.
+            vae_cache: Dynamic on-demand TabularVAE latent cache instance.
+            device: Execution device (CPU or CUDA). Defaults to None.
+            epochs: Gating network training epochs per fold (default: 30).
+            batch_size: Mini-batch size for Adam optimization (default: 64).
+            seed: Random seed for reproducibility. If None, uses orchestrator seed.
+            patient_col: Column name identifying unique patients (default: 'PatientID').
+            fold_col: Column name identifying fold partitions (default: 'fold').
+            target_col: Column name identifying binary target (default: 'is_death_3yr').
+
+        Returns:
+            Dictionary containing comprehensive evaluation metrics, calibrated
+            threshold, predictions, routing weights, and trained models.
         """
         actual_seed = seed if seed is not None else self.seed
         return evaluate_champion_on_test(
@@ -636,7 +656,7 @@ class GeneticArchitectureSearchOrchestrator:
             for ind_idx, ind in enumerate(pop):
                 pr_auc_val = ind.fitness[0] if ind.fitness else 0.0
                 brier_val = ind.fitness[1] if ind.fitness else 1.0
-                mask_str = "".join("1" if b else "0" for b in ind.expert_mask)
+                mask_str = ind.mask_string
                 history_records.append(
                     {
                         "generation": gen_idx,
