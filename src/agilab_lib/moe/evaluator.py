@@ -18,16 +18,22 @@ from typing import Any, Sequence, TypedDict
 import numpy as np
 import pandas as pd
 import torch
+from sklearn.metrics import average_precision_score, brier_score_loss
 
 from agilab_lib.modeling import calculate_metrics
-from agilab_lib.moe.gating import MoEGatingNetwork
+from agilab_lib.moe.gating import CLAMP_MAX, CLAMP_MIN, MoEGatingNetwork
+from agilab_lib.moe.genetic import Chromosome
 from agilab_lib.moe.trainer import (
+    DEFAULT_EXPERT_COLUMNS,
     extract_expert_probabilities,
     extract_latent_representations,
     load_moe_gate,
     resolve_path,
+    train_single_gating_network,
+    verify_zero_patient_leakage,
 )
 from agilab_lib.moe.vae import TabularVAE, load_tabular_vae
+from agilab_lib.moe.vae_cache import DynamicVAELatentCache
 
 logger = logging.getLogger(__name__)
 
@@ -717,3 +723,256 @@ def run_moe_evaluation_pipeline(
         "metrics_default": metrics_default,
         "metrics_optimal": metrics_optimal,
     }
+
+
+class SubExpertGatingEvaluator:
+    """Dynamic Sub-Expert Gating Network Evaluator and 5-Fold OOF CV Protocol.
+
+    Evaluates candidate genetic chromosomes encoding dynamic subsets of clinical
+    experts and gating hyperparameters using Stratified Group 5-Fold Out-of-Fold
+    cross-validation according to ADR-0005.
+
+    Guarantees:
+        1. Degenerate Safety: Zero-expert masks immediately return lethal fitness
+           (0.0, 1.0) without division by zero or network instantiation.
+        2. Invariant 4: Zero patient leakage is strictly asserted across CV
+           folds using verify_zero_patient_leakage.
+        3. Zero Latent Retraining Redundancy: Integrates with DynamicVAELatentCache
+           to retrieve cached latent representations in 0 ms.
+        4. Convex Combination Bounds: Uses normalized sigmoid routing activation
+           and clamps OOF probabilities to [1e-4, 1 - 1e-4].
+        5. Dual-Objective Fitness: Sets chromosome.fitness to (pr_auc, brier_score).
+    """
+
+    def __init__(
+        self,
+        df_train: pd.DataFrame,
+        df_folds: pd.DataFrame,
+        df_oof: pd.DataFrame,
+        vae_cache: DynamicVAELatentCache,
+        device: str | torch.device | None = None,
+        epochs: int = 30,
+        batch_size: int = 64,
+        expert_cols: Sequence[str] | None = None,
+        n_splits: int = 5,
+        seed: int = 42,
+        patient_col: str = "PatientID",
+        fold_col: str = "fold",
+        target_col: str = "is_death_3yr",
+    ) -> None:
+        """Initialize SubExpertGatingEvaluator.
+
+        Args:
+            df_train: Training cohort DataFrame containing raw tabular features.
+            df_folds: DataFrame containing patient identifiers and fold assignments.
+            df_oof: Out-of-fold probability predictions from baseline models.
+            vae_cache: Dynamic on-demand TabularVAE latent cache instance.
+            device: Target torch device for training and inference.
+            epochs: Gating network training epochs per fold (default 30).
+            batch_size: Mini-batch size for Adam optimization (default 64).
+            expert_cols: Optional sequence of expert probability column names.
+                Defaults to DEFAULT_EXPERT_COLUMNS if all present, or auto-detected.
+            n_splits: Number of cross-validation folds (default 5).
+            seed: Random seed for fold reproducibility (default 42).
+            patient_col: Column name identifying unique patients (default 'PatientID').
+            fold_col: Column name identifying fold partitions (default 'fold').
+            target_col: Column name identifying binary target (default 'is_death_3yr').
+
+        Raises:
+            RuntimeError: If subject leakage is detected across folds (Invariant 4).
+            ValueError: If target or required columns are missing or lengths mismatch.
+        """
+        self.device = (
+            torch.device(device)
+            if device is not None
+            else torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        )
+        self.df_train = df_train
+        self.df_folds = df_folds
+        self.df_oof = df_oof
+        self.vae_cache = vae_cache
+        self.epochs = epochs
+        self.batch_size = batch_size
+        self.n_splits = n_splits
+        self.seed = seed
+        self.patient_col = patient_col
+        self.fold_col = fold_col
+        self.target_col = target_col
+
+        # Check dataset length conformity
+        if not (len(self.df_train) == len(self.df_folds) == len(self.df_oof)):
+            raise ValueError(
+                f"Dataset length mismatch: df_train={len(self.df_train)}, "
+                f"df_folds={len(self.df_folds)}, df_oof={len(self.df_oof)}"
+            )
+
+        # Invariant 4: Assert zero patient leakage across cross-validation folds
+        if self.patient_col in self.df_folds.columns:
+            verify_zero_patient_leakage(
+                self.df_folds,
+                n_splits=self.n_splits,
+                patient_col=self.patient_col,
+                fold_col=self.fold_col,
+            )
+        elif self.patient_col in self.df_train.columns:
+            temp_folds = self.df_folds.copy()
+            temp_folds[self.patient_col] = self.df_train[self.patient_col].values
+            verify_zero_patient_leakage(
+                temp_folds,
+                n_splits=self.n_splits,
+                patient_col=self.patient_col,
+                fold_col=self.fold_col,
+            )
+
+        # Resolve expert probability columns
+        if expert_cols is not None:
+            self.expert_cols = list(expert_cols)
+        elif all(c in self.df_oof.columns for c in DEFAULT_EXPERT_COLUMNS):
+            self.expert_cols = list(DEFAULT_EXPERT_COLUMNS)
+        else:
+            detected = [
+                c
+                for c in self.df_oof.columns
+                if c.endswith("_oof_prob") or c.endswith("_prob")
+            ]
+            if detected:
+                self.expert_cols = detected
+            else:
+                self.expert_cols = list(DEFAULT_EXPERT_COLUMNS)
+
+        # Pre-extract expert probability matrix P of shape (N, num_experts)
+        self.p_all = extract_expert_probabilities(self.df_oof, self.expert_cols)
+
+        # Resolve target vector y
+        if self.target_col in self.df_folds.columns:
+            target_data = self.df_folds[self.target_col].to_numpy()
+        elif self.target_col in self.df_oof.columns:
+            target_data = self.df_oof[self.target_col].to_numpy()
+        elif self.target_col in self.df_train.columns:
+            target_data = self.df_train[self.target_col].to_numpy()
+        else:
+            raise ValueError(
+                f"Target column '{self.target_col}' not found in any input datasets."
+            )
+
+        self.y_true = target_data.astype(int)
+        self.y_all = torch.tensor(target_data, dtype=torch.float32)
+
+    def evaluate(self, chromosome: Chromosome) -> tuple[float, float]:
+        """Evaluate chromosome candidate architecture via 5-fold OOF cross-validation.
+
+        Computes the active expert subset from chromosome.expert_mask. If no experts
+        are active (degenerate genome), safely assigns lethal fitness (0.0, 1.0)
+        without raising an exception. Otherwise, retrieves latent representation Z
+        from the VAE cache, trains a dynamic MoEGatingNetwork across 5 folds with
+        normalized sigmoid routing activation, generates full OOF predictions,
+        clamps them to [1e-4, 1 - 1e-4], and computes PR-AUC and Brier score.
+
+        Args:
+            chromosome: Chromosome encoding expert mask and gating hyperparameters.
+
+        Returns:
+            Tuple of (pr_auc, brier_score) as Python floats.
+
+        Raises:
+            ValueError: If expert_mask length does not match candidate expert columns.
+            RuntimeError: If subject leakage is detected or NaN is produced.
+        """
+        # 1. Active experts count
+        indices = [i for i, m in enumerate(chromosome.expert_mask) if m]
+
+        # 2. Degenerate Check: Zero active experts
+        if len(indices) == 0:
+            chromosome.fitness = (0.0, 1.0)
+            return (0.0, 1.0)
+
+        # 3. Validate expert mask bounds against available expert columns
+        if len(chromosome.expert_mask) != self.p_all.shape[1]:
+            raise ValueError(
+                f"Chromosome expert_mask length ({len(chromosome.expert_mask)}) "
+                f"does not match expert columns count ({self.p_all.shape[1]})."
+            )
+
+        # 4. Invariant 4: Zero patient leakage assertion
+        if self.patient_col in self.df_folds.columns:
+            verify_zero_patient_leakage(
+                self.df_folds,
+                n_splits=self.n_splits,
+                patient_col=self.patient_col,
+                fold_col=self.fold_col,
+            )
+
+        # 5. Slices active expert probabilities
+        p_active = self.p_all[:, indices]
+
+        # 6. Obtains cached latent tensor Z
+        z_all = self.vae_cache.get_latents(chromosome.latent_dim)[0]
+        if z_all.shape[0] != len(self.df_folds):
+            raise ValueError(
+                f"Cached latent tensor row count ({z_all.shape[0]}) does not match "
+                f"cohort sample count ({len(self.df_folds)})."
+            )
+
+        # 7. Stratified Group 5-Fold Cross-Validation
+        num_samples = len(self.df_folds)
+        oof_preds = np.full(num_samples, np.nan, dtype=np.float32)
+
+        for fold_idx in range(self.n_splits):
+            train_mask = (self.df_folds[self.fold_col] != fold_idx).to_numpy()
+            val_mask = (self.df_folds[self.fold_col] == fold_idx).to_numpy()
+            val_indices = np.where(val_mask)[0]
+
+            z_tr = z_all[train_mask]
+            p_tr = p_active[train_mask]
+            y_tr = self.y_all[train_mask]
+
+            z_val = z_all[val_mask].to(self.device)
+            p_val = p_active[val_mask].to(self.device)
+
+            fold_model = train_single_gating_network(
+                z_train=z_tr,
+                p_train=p_tr,
+                y_train=y_tr,
+                latent_dim=chromosome.latent_dim,
+                num_experts=len(indices),
+                hidden_dim=chromosome.hidden_dim,
+                dropout_rate=chromosome.dropout_rate,
+                epochs=self.epochs,
+                batch_size=self.batch_size,
+                lr=chromosome.learning_rate,
+                weight_decay=chromosome.weight_decay,
+                routing_activation="normalized_sigmoid",
+                device=self.device,
+                seed=self.seed + fold_idx,
+            )
+
+            fold_model.eval()
+            with torch.no_grad():
+                p_val_moe, _ = fold_model(z_val, p_val)
+                oof_preds[val_indices] = p_val_moe.detach().cpu().view(-1).numpy()
+
+        if np.isnan(oof_preds).any():
+            raise RuntimeError("NaN encountered in MoE OOF probability predictions.")
+
+        # 8. Clamps oof_preds to [1e-4, 1 - 1e-4]
+        oof_preds = np.clip(oof_preds, CLAMP_MIN, CLAMP_MAX)
+
+        # 9. Computes PR-AUC and Brier score
+        pr_auc = float(average_precision_score(self.y_true, oof_preds))
+        brier = float(brier_score_loss(self.y_true, oof_preds))
+
+        chromosome.fitness = (pr_auc, brier)
+        return (pr_auc, brier)
+
+
+__all__ = [
+    "BASE_EXPERT_MODELS",
+    "BENCHMARK_METRIC_COLUMNS",
+    "DEFAULT_TEST_EXPERT_COLUMNS",
+    "MODEL_DISPLAY_NAMES",
+    "MoEEvaluationResult",
+    "SubExpertGatingEvaluator",
+    "evaluate_moe_on_test_set",
+    "generate_moe_benchmark_reports",
+    "run_moe_evaluation_pipeline",
+]
