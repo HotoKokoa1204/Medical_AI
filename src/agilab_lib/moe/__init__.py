@@ -42,6 +42,9 @@ from agilab_lib.moe.vae import (
     load_tabular_vae,
     train_tabular_vae,
 )
+from agilab_lib.moe.vae_cache import (
+    DynamicVAELatentCache,
+)
 from agilab_lib.moe.visualization import (
     plot_moe_gating_weights_distribution,
     plot_moe_roc_pr_comparison,
@@ -58,6 +61,7 @@ __all__ = [
     "identify_feature_types",
     "train_tabular_vae",
     "load_tabular_vae",
+    "DynamicVAELatentCache",
     "DEFAULT_EXPERT_COLUMNS",
     "DEFAULT_TEST_EXPERT_COLUMNS",
     "BASE_EXPERT_MODELS",
