@@ -70,6 +70,7 @@ class MoEGatingNetwork(nn.Module):
         num_experts: int = 11,
         hidden_dim: int = 64,
         dropout_rate: float = 0.15,
+        routing_activation: str = "softmax",
     ) -> None:
         """Initialize MoEGatingNetwork.
 
@@ -78,12 +79,27 @@ class MoEGatingNetwork(nn.Module):
             num_experts: Number of base expert models (default: 11).
             hidden_dim: Hidden dimension of gating network backbone (default: 64).
             dropout_rate: Dropout probability for regularization (default: 0.15).
+            routing_activation: Routing activation function for gating weights.
+                Choices: 'softmax', 'normalized_sigmoid',
+                'weighted_average_sigmoid', 'sigmoid' (default: 'softmax').
         """
         super().__init__()
+        valid_activations = (
+            "softmax",
+            "normalized_sigmoid",
+            "weighted_average_sigmoid",
+            "sigmoid",
+        )
+        if routing_activation.lower() not in valid_activations:
+            raise ValueError(
+                f"Unknown routing_activation: {routing_activation}. "
+                f"Expected one of {valid_activations}"
+            )
         self.latent_dim = latent_dim
         self.num_experts = num_experts
         self.hidden_dim = hidden_dim
         self.dropout_rate = dropout_rate
+        self.routing_activation = routing_activation.lower()
 
         input_dim = latent_dim + num_experts
         self.input_proj = nn.Sequential(
@@ -102,20 +118,15 @@ class MoEGatingNetwork(nn.Module):
         nn.init.normal_(self.output_proj.weight, mean=0.0, std=0.001)
         nn.init.zeros_(self.output_proj.bias)
 
-    def compute_gating_weights(self, z: torch.Tensor, p: torch.Tensor) -> torch.Tensor:
-        """Compute Softmax gating weights from latent embeddings and expert predictions.
-
-        Clamps expert probabilities to [CLAMP_MIN, CLAMP_MAX], concatenates with
-        latent representation z, and computes Softmax partition of unity routing
-        weights. Automatically handles device matching.
+    def compute_raw_weights(self, z: torch.Tensor, p: torch.Tensor) -> torch.Tensor:
+        """Compute raw unnormalized routing weights prior to division by sum.
 
         Args:
             z: Latent representation tensor of shape (batch_size, latent_dim).
             p: Base expert probability tensor of shape (batch_size, num_experts).
 
         Returns:
-            Gating weights tensor of shape (batch_size, num_experts) lying on the
-            probability simplex (sum to 1.0, non-negative).
+            Raw confidence weights tensor of shape (batch_size, num_experts).
 
         Raises:
             ValueError: If z or p features do not match configured dimensions.
@@ -142,16 +153,49 @@ class MoEGatingNetwork(nn.Module):
         h = self.res_block(h)
         h = self.post_residual_dropout(h)
         logits = self.output_proj(h)
-        weights = torch.softmax(logits, dim=-1)
+
+        if self.routing_activation == "softmax":
+            weights = torch.softmax(logits, dim=-1)
+        elif self.routing_activation in (
+            "normalized_sigmoid",
+            "weighted_average_sigmoid",
+            "sigmoid",
+        ):
+            weights = torch.sigmoid(logits)
+        else:
+            raise ValueError(f"Unknown routing_activation: {self.routing_activation}")
 
         if orig_device != param_device:
             return weights.to(orig_device)
         return weights
 
+    def compute_gating_weights(self, z: torch.Tensor, p: torch.Tensor) -> torch.Tensor:
+        """Compute relative gating weights summing to 1.0 (partition of unity).
+
+        Args:
+            z: Latent representation tensor of shape (batch_size, latent_dim).
+            p: Base expert probability tensor of shape (batch_size, num_experts).
+
+        Returns:
+            Gating weights tensor lying on probability simplex (sum to 1.0).
+        """
+        raw_w = self.compute_raw_weights(z, p)
+        if self.routing_activation in (
+            "normalized_sigmoid",
+            "weighted_average_sigmoid",
+        ):
+            denom = torch.clamp(torch.sum(raw_w, dim=-1, keepdim=True), min=1e-8)
+            return raw_w / denom
+        return raw_w
+
     def forward(
         self, z: torch.Tensor, p: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Perform forward pass computing gating weights and convex prediction fusion.
+
+        Under 'normalized_sigmoid' / 'weighted_average_sigmoid', computes the
+        textbook weighted average:
+            p_moe = sum(w_i * p_i) / sum(w_i)  where w_i = sigmoid(s_i)
 
         Args:
             z: Latent representation tensor of shape (batch_size, latent_dim).
@@ -159,8 +203,8 @@ class MoEGatingNetwork(nn.Module):
 
         Returns:
             Tuple of (p_moe, g):
-                - p_moe: Clamped convex combination prediction of shape (batch_size, 1).
-                - g: Softmax gating routing weights of shape (batch_size, num_experts).
+                - p_moe: Clamped weighted average prediction of shape (batch_size, 1).
+                - g: Effective routing weights of shape (batch_size, num_experts).
         """
         orig_device = z.device
         param_device = next(self.parameters()).device
@@ -169,9 +213,23 @@ class MoEGatingNetwork(nn.Module):
         if p.device != param_device:
             p = p.to(param_device)
 
-        g = self.compute_gating_weights(z, p)
         p_clamped = torch.clamp(p, min=CLAMP_MIN, max=CLAMP_MAX)
-        p_moe = torch.sum(g * p_clamped, dim=-1, keepdim=True)
+        w = self.compute_raw_weights(z, p)
+
+        if self.routing_activation in (
+            "normalized_sigmoid",
+            "weighted_average_sigmoid",
+        ):
+            # User's textbook weighted average: Sum(w * p) / Sum(w)
+            numerator = torch.sum(w * p_clamped, dim=-1, keepdim=True)
+            denominator = torch.clamp(torch.sum(w, dim=-1, keepdim=True), min=1e-8)
+            p_moe = numerator / denominator
+            g = w / denominator
+        else:
+            p_moe = torch.sum(w * p_clamped, dim=-1, keepdim=True)
+            g = w
+
+        p_moe = torch.clamp(p_moe, min=CLAMP_MIN, max=CLAMP_MAX)
 
         if orig_device != param_device:
             return p_moe.to(orig_device), g.to(orig_device)

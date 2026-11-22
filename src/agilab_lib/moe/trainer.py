@@ -196,6 +196,7 @@ def train_single_gating_network(
     batch_size: int = 64,
     lr: float = 1e-3,
     weight_decay: float = 1e-4,
+    routing_activation: str = "softmax",
     device: str | torch.device | None = None,
     seed: int = 42,
 ) -> MoEGatingNetwork:
@@ -234,6 +235,7 @@ def train_single_gating_network(
         num_experts=num_experts,
         hidden_dim=hidden_dim,
         dropout_rate=dropout_rate,
+        routing_activation=routing_activation,
     )
     model.to(target_device)
 
@@ -549,14 +551,17 @@ def load_moe_gate(
         n_exp = int(checkpoint.get("num_experts", num_experts))
         h_dim = int(checkpoint.get("hidden_dim", hidden_dim))
         dr = float(checkpoint.get("dropout_rate", dropout_rate))
+        routing_act = str(checkpoint.get("routing_activation", "softmax"))
     else:
         l_dim, n_exp, h_dim, dr = latent_dim, num_experts, hidden_dim, dropout_rate
+        routing_act = "softmax"
 
     model = MoEGatingNetwork(
         latent_dim=l_dim,
         num_experts=n_exp,
         hidden_dim=h_dim,
         dropout_rate=dr,
+        routing_activation=routing_act,
     )
 
     if isinstance(checkpoint, dict) and "model_state_dict" in checkpoint:

@@ -53,16 +53,16 @@ A standardized evaluation battery of 11 diverse baseline classifiers (Logistic R
 _Avoid_: 11 MoE models, arbitrary model cherry-picking
 
 **Candidate Experts (候選專家模型)**:
-Top-performing individual classifiers selected from the 11-Algorithm Benchmark Zoo that exhibit Pareto-optimal performance across discrimination (ROC-AUC) and calibration (Brier Score), designated to serve as specialized prediction heads within a subsequent Mixture of Experts architecture.
-_Avoid_: Unfiltered model pool, arbitrary expert assignment
+Top-performing individual classifiers selected from the 11-Algorithm Benchmark Zoo that exhibit Pareto-optimal performance across discrimination (ROC-AUC) and calibration (Brier Score), designated to serve as specialized prediction heads within a subsequent Mixture of Experts architecture. Base experts strictly ingest raw tabular features ($X \in \mathbb{R}^{143}$) to preserve orthogonal decision thresholds (see ADR-0004).
+_Avoid_: Unfiltered model pool, arbitrary expert assignment, latent-space expert training
 
 **Mixture of Experts (MoE, 專家混合架構)**:
-A composite multi-expert architecture where a Gating Network dynamically assigns sample-level routing weights across 2–4 diverse Candidate Experts conditioned on individual patient clinical state, enabling specialized prognostic risk assessment across distinct sub-phenotypes.
+A composite multi-expert architecture where a Gating Network dynamically assigns sample-level routing weights across a Pareto-optimal subset of Candidate Experts conditioned on individual patient clinical state, enabling specialized prognostic risk assessment across distinct sub-phenotypes.
 _Avoid_: 11 MoE models, homogeneous stacking
 
 **Tabular VAE Representation (表格變分自動編碼器特徵表示)**:
-A continuous 32-dimensional latent representation ($Z \in \mathbb{R}^{32}$) extracted by a frozen unsupervised Variational Autoencoder from 143 raw mixed features, filtering sparse binary comorbidity noise and non-informative variances before gating allocation.
-_Avoid_: Raw tabular concatenation, uncompressed feature routing
+A continuous 32-dimensional latent representation ($Z \in \mathbb{R}^{32}$) extracted by a frozen unsupervised Variational Autoencoder from 143 raw mixed features, filtering sparse binary comorbidity noise and non-informative variances before gating allocation. Strictly reserved for conditioning the Gating Network, never as base expert inputs (see ADR-0004).
+_Avoid_: Raw tabular concatenation, uncompressed feature routing, base expert latent input
 
 **Softmax Dynamic Gating Network (動態 Softmax 門控網絡)**:
 A deep neural routing module with residual connections and layer normalization that ingests the concatenated 43-dimensional representation ($[Z \in \mathbb{R}^{32} \parallel P \in \mathbb{R}^{11}]$) and outputs normalized expert weights satisfying the partition of unity ($\sum_{i=1}^{11} g_i = 1, g_i \ge 0$).
@@ -75,3 +75,7 @@ _Avoid_: Unbounded probability fusion, arbitrary probability clipping
 **Convex Prediction Fusion (凸組合預測融合)**:
 The final sample-level prognostic risk probability computed as the exact linear convex combination $\hat{p} = \sum_{i=1}^{11} g_i p_i$, preserving rigorous probability calibration bounds and clinical white-box transparency.
 _Avoid_: Nonlinear stacking meta-classifier, heuristic weighted voting
+
+**Multi-Objective Genetic Architecture Search (多目標遺傳架構搜尋)**:
+An evolutionary optimization protocol based on NSGA-II that searches the joint discrete-continuous space of Candidate Expert selection masks ($\mathbf{m} \in \{0, 1\}^{11}$) and Gating Network hyperparameter bottlenecks ($d_z, d_h$) evaluated strictly on 5-fold cross-validation out-of-fold metrics.
+_Avoid_: Single-objective grid search, brute-force expert enumeration, test-snooping HPO
