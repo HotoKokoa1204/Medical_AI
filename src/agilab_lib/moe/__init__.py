@@ -43,6 +43,14 @@ from agilab_lib.moe.genetic import (
     mutate_polynomial,
     tournament_selection,
 )
+from agilab_lib.moe.search_orchestrator import (
+    CHAMPION_PR_AUC_DELTA_TOLERANCE,
+    EARLY_STOPPING_MIN_DELTA,
+    GeneticArchitectureSearchOrchestrator,
+    evaluate_champion_on_test,
+    generate_champion_markdown_report,
+    select_champion,
+)
 from agilab_lib.moe.trainer import (
     DEFAULT_EXPERT_COLUMNS,
     EXCLUDED_TABULAR_COLUMNS,
@@ -122,4 +130,10 @@ __all__ = [
     "calculate_crowding_distance",
     "crowded_comparison",
     "tournament_selection",
+    "CHAMPION_PR_AUC_DELTA_TOLERANCE",
+    "EARLY_STOPPING_MIN_DELTA",
+    "GeneticArchitectureSearchOrchestrator",
+    "select_champion",
+    "evaluate_champion_on_test",
+    "generate_champion_markdown_report",
 ]
