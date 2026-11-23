@@ -32,6 +32,7 @@ from agilab_lib.moe.evaluator import (  # noqa: E402
     SubExpertGatingEvaluator,
     mirror_artifact_to_agilab,
 )
+from agilab_lib.moe.genetic import create_elite_seed_chromosomes  # noqa: E402
 from agilab_lib.moe.search_orchestrator import (  # noqa: E402
     GeneticArchitectureSearchOrchestrator,
     generate_champion_markdown_report,
@@ -153,6 +154,24 @@ def parse_args() -> argparse.Namespace:
         type=int,
         default=3,
         help="Early stopping patience in generations (default: 3).",
+    )
+    parser.add_argument(
+        "--pr-auc-tolerance",
+        type=float,
+        default=1e-4,
+        help="PR-AUC tolerance window for Brier score tie-breaker (default: 1e-4).",
+    )
+    parser.add_argument(
+        "--seed-elites",
+        action="store_true",
+        default=True,
+        help="Warm-start generation 0 with known clinical elite seeds (default: True).",
+    )
+    parser.add_argument(
+        "--no-seed-elites",
+        dest="seed_elites",
+        action="store_false",
+        help="Disable elite warm-start seeds.",
     )
     parser.add_argument(
         "--seed",
@@ -294,15 +313,23 @@ def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
         p_crossover=args.p_crossover,
         p_mutation=args.p_mutation,
         patience=args.patience,
+        pr_auc_tolerance=args.pr_auc_tolerance,
         seed=args.seed,
     )
 
-    logger.info("Executing Evolutionary Search Loop...")
-    champion, pareto_front, history_df = orchestrator.run_search(evaluator)
-
-    # 5. Persist evolutionary history CSV
     resolved_history_path = resolve_path(args.output_history_path)
     resolved_history_path.parent.mkdir(parents=True, exist_ok=True)
+
+    seeds = create_elite_seed_chromosomes() if args.seed_elites else None
+
+    logger.info("Executing Evolutionary Search Loop...")
+    champion, pareto_front, history_df = orchestrator.run_search(
+        evaluator=evaluator,
+        seed_chromosomes=seeds,
+        history_save_path=resolved_history_path,
+    )
+
+    # 5. Persist evolutionary history CSV
     history_df.to_csv(resolved_history_path, index=False)
     logger.info("Saved evolutionary search history to: %s", resolved_history_path)
     if not args.no_mirror:

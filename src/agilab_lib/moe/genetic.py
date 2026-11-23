@@ -194,6 +194,150 @@ class Chromosome:
         )
 
 
+def create_elite_seed_chromosomes() -> list[Chromosome]:
+    """Generate curated elite clinical seeds to warm-start the genetic population.
+
+    Returns:
+        List of elite Chromosomes covering top-performing clinical baselines:
+            1. Gradient Boosting + CatBoost + SVM (Double Tree + Kernel Trio)
+            2. CatBoost + Random Forest + SVM (Canonical Benchmark Top-3)
+            3. Gradient Boosting + SVM (Pareto Dual)
+            4. Logistic Regression + GB + CatBoost + SVM (Clinical Quad)
+            5. CatBoost + SVM (Parsimonious Pair)
+            6. GA Gen-7 Champion (7-Expert Baseline, d_z=5, d_h=9)
+    """
+    seeds = [
+        # Seed 1: Gradient Boosting (7) + CatBoost (9) + SVM (10)
+        Chromosome(
+            expert_mask=(
+                False,
+                False,
+                False,
+                False,
+                False,
+                False,
+                False,
+                True,
+                False,
+                True,
+                True,
+            ),
+            latent_dim=4,
+            hidden_dim=4,
+            dropout_rate=0.05,
+            learning_rate=1e-3,
+            weight_decay=1e-4,
+        ),
+        # Seed 2: Random Forest (4) + CatBoost (9) + SVM (10)
+        Chromosome(
+            expert_mask=(
+                False,
+                False,
+                False,
+                False,
+                True,
+                False,
+                False,
+                False,
+                False,
+                True,
+                True,
+            ),
+            latent_dim=4,
+            hidden_dim=4,
+            dropout_rate=0.05,
+            learning_rate=1e-3,
+            weight_decay=1e-4,
+        ),
+        # Seed 3: Gradient Boosting (7) + SVM (10)
+        Chromosome(
+            expert_mask=(
+                False,
+                False,
+                False,
+                False,
+                False,
+                False,
+                False,
+                True,
+                False,
+                False,
+                True,
+            ),
+            latent_dim=5,
+            hidden_dim=4,
+            dropout_rate=0.05,
+            learning_rate=1e-3,
+            weight_decay=1e-4,
+        ),
+        # Seed 4: Logistic Regression (0) + GB (7) + CatBoost (9) + SVM (10)
+        Chromosome(
+            expert_mask=(
+                True,
+                False,
+                False,
+                False,
+                False,
+                False,
+                False,
+                True,
+                False,
+                True,
+                True,
+            ),
+            latent_dim=5,
+            hidden_dim=8,
+            dropout_rate=0.05,
+            learning_rate=1e-3,
+            weight_decay=1e-4,
+        ),
+        # Seed 5: CatBoost (9) + SVM (10)
+        Chromosome(
+            expert_mask=(
+                False,
+                False,
+                False,
+                False,
+                False,
+                False,
+                False,
+                False,
+                False,
+                True,
+                True,
+            ),
+            latent_dim=4,
+            hidden_dim=4,
+            dropout_rate=0.05,
+            learning_rate=1e-3,
+            weight_decay=1e-4,
+        ),
+        # Seed 6: Prior GA Champion:
+        # LR (0), KNN (1), GaussNB (2), DT (3), Ada (6), GB (7), SVM (10)
+        Chromosome(
+            expert_mask=(
+                True,
+                True,
+                True,
+                True,
+                False,
+                False,
+                True,
+                True,
+                False,
+                False,
+                True,
+            ),
+            latent_dim=5,
+            hidden_dim=9,
+            dropout_rate=0.0517,
+            learning_rate=0.001186,
+            weight_decay=0.000027,
+        ),
+    ]
+    return seeds
+
+
 def crossover_uniform_binary(
     p1: tuple[bool, ...],
     p2: tuple[bool, ...],

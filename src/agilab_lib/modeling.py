@@ -149,9 +149,7 @@ def get_model_zoo(random_state: int = 42) -> dict[str, BaseEstimator]:
         "KNN": KNeighborsClassifier(n_neighbors=7),
         "GaussianNB": GaussianNB(),
         "Decision Tree": DecisionTreeClassifier(
-
             max_depth=6, class_weight="balanced", random_state=random_state
-
         ),
         "Random Forest": RandomForestClassifier(
             n_estimators=200,
@@ -189,15 +187,10 @@ def get_model_zoo(random_state: int = 42) -> dict[str, BaseEstimator]:
             random_seed=random_state,
         ),
         "SVM": SVC(
-
             probability=True,
-
             kernel="rbf",
-
             class_weight="balanced",
-
             random_state=random_state,
-
         ),
     }
     return models

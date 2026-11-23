@@ -10,6 +10,7 @@ according to ADR-0005 and Ticket #21.
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import Any, Sequence
 
 import numpy as np
@@ -47,14 +48,17 @@ CHAMPION_PR_AUC_DELTA_TOLERANCE: float = 0.002
 EARLY_STOPPING_MIN_DELTA: float = 1e-4
 
 
-def select_champion(pareto_front: Sequence[Chromosome]) -> Chromosome:
+def select_champion(
+    pareto_front: Sequence[Chromosome],
+    pr_auc_tolerance: float = CHAMPION_PR_AUC_DELTA_TOLERANCE,
+) -> Chromosome:
     """Select the Champion individual from the non-dominated Pareto front F_0.
 
     Decision Rule per ADR-0005:
         1. Find the maximum PR-AUC among all candidates on the front:
            best_pr = max(c.fitness[0] for c in pareto_front).
-        2. Identify candidate subset within Delta PR-AUC <= 0.002 of best_pr:
-           {c in pareto_front | (best_pr - c.fitness[0]) <= 0.002}.
+        2. Identify candidate subset within Delta PR-AUC <= pr_auc_tolerance of best_pr:
+           {c in pareto_front | (best_pr - c.fitness[0]) <= pr_auc_tolerance}.
         3. Among this subset, select the candidate with the lowest Brier score
            (c.fitness[1]).
         4. If Brier scores tie, break ties with higher PR-AUC, then
@@ -62,6 +66,7 @@ def select_champion(pareto_front: Sequence[Chromosome]) -> Chromosome:
 
     Args:
         pareto_front: Sequence of Chromosomes belonging to Pareto front F_0.
+        pr_auc_tolerance: PR-AUC tolerance window for Brier tie-breaker (default: 1e-4).
 
     Returns:
         The designated Champion Chromosome.
@@ -83,7 +88,7 @@ def select_champion(pareto_front: Sequence[Chromosome]) -> Chromosome:
     best_pr = max(c.fitness[0] for c in pareto_front)
 
     # 2. Extract candidate subset within tolerance (adding small numerical epsilon)
-    tolerance = CHAMPION_PR_AUC_DELTA_TOLERANCE + 1e-9
+    tolerance = pr_auc_tolerance + 1e-9
     candidates = [c for c in pareto_front if (best_pr - c.fitness[0]) <= tolerance]
 
     # 3. Choose candidate minimizing Brier score, breaking ties by higher PR-AUC
@@ -499,6 +504,7 @@ class GeneticArchitectureSearchOrchestrator:
         p_crossover: float = 0.8,
         p_mutation: float = 0.15,
         patience: int = 3,
+        pr_auc_tolerance: float = CHAMPION_PR_AUC_DELTA_TOLERANCE,
         seed: int = 42,
     ) -> None:
         """Initialize GeneticArchitectureSearchOrchestrator.
@@ -510,6 +516,7 @@ class GeneticArchitectureSearchOrchestrator:
             p_crossover: Crossover probability in [0.0, 1.0].
             p_mutation: Mutation probability in [0.0, 1.0].
             patience: Early stopping patience (must be >= 1).
+            pr_auc_tolerance: Tolerance window for PR-AUC tie-breaker (default: 1e-4).
             seed: Random seed.
 
         Raises:
@@ -534,6 +541,7 @@ class GeneticArchitectureSearchOrchestrator:
         self.p_crossover = p_crossover
         self.p_mutation = p_mutation
         self.patience = patience
+        self.pr_auc_tolerance = pr_auc_tolerance
         self.seed = seed
 
         import random
@@ -549,7 +557,7 @@ class GeneticArchitectureSearchOrchestrator:
         Returns:
             Champion Chromosome.
         """
-        return select_champion(pareto_front)
+        return select_champion(pareto_front, pr_auc_tolerance=self.pr_auc_tolerance)
 
     def evaluate_champion_on_test(
         self,
@@ -613,11 +621,17 @@ class GeneticArchitectureSearchOrchestrator:
     def run_search(
         self,
         evaluator: SubExpertGatingEvaluator,
+        seed_chromosomes: Sequence[Chromosome] | None = None,
+        history_save_path: Path | str | None = None,
     ) -> tuple[Chromosome, list[Chromosome], pd.DataFrame]:
         """Execute generational NSGA-II evolutionary search loop.
 
         Args:
             evaluator: Evaluator implementing .evaluate(chromosome) -> (pr_auc, brier).
+            seed_chromosomes: Optional curated elite seed chromosomes to warm-start
+                the population at generation 0.
+            history_save_path: Optional destination path to incrementally persist the
+                evolutionary history CSV after each generation.
 
         Returns:
             Tuple of:
@@ -632,10 +646,27 @@ class GeneticArchitectureSearchOrchestrator:
             self.patience,
         )
 
-        # 1. Initialize random population
-        population: list[Chromosome] = [
-            Chromosome.random(rng=self.rng) for _ in range(self.population_size)
-        ]
+        # 1. Initialize population with optional elite seeds
+        population: list[Chromosome] = []
+        if seed_chromosomes:
+            for s in seed_chromosomes:
+                if len(population) < self.population_size:
+                    population.append(
+                        Chromosome(
+                            expert_mask=s.expert_mask,
+                            latent_dim=s.latent_dim,
+                            hidden_dim=s.hidden_dim,
+                            dropout_rate=s.dropout_rate,
+                            learning_rate=s.learning_rate,
+                            weight_decay=s.weight_decay,
+                        )
+                    )
+            logger.info(
+                "Warm-started generation 0 with %d elite seeds", len(population)
+            )
+
+        while len(population) < self.population_size:
+            population.append(Chromosome.random(rng=self.rng))
 
         # 2. Evaluate initial generation (gen 0)
         logger.info(
@@ -674,6 +705,13 @@ class GeneticArchitectureSearchOrchestrator:
                         "crowding_distance": ind.crowding_distance,
                     }
                 )
+            if history_save_path is not None:
+                try:
+                    out_p = Path(history_save_path)
+                    out_p.parent.mkdir(parents=True, exist_ok=True)
+                    pd.DataFrame(history_records).to_csv(out_p, index=False)
+                except Exception as ex:
+                    logger.warning("Could not incrementally save history CSV: %s", ex)
 
         _record_generation(0, population)
 
@@ -734,19 +772,40 @@ class GeneticArchitectureSearchOrchestrator:
             combined = population + offspring
             fronts = fast_non_dominated_sort(combined)
 
-            # NSGA-II elite selection back to size N
+            # NSGA-II elite selection with Diversity Preservation
             new_population: list[Chromosome] = []
+            seen_structures: set[tuple[str, int, int]] = set()
+            overflow_pool: list[Chromosome] = []
+
             for front in fronts:
                 calculate_crowding_distance(front)
-                if len(new_population) + len(front) <= self.population_size:
-                    new_population.extend(front)
-                else:
-                    sorted_front = sorted(
-                        front, key=lambda c: c.crowding_distance, reverse=True
-                    )
-                    needed = self.population_size - len(new_population)
-                    new_population.extend(sorted_front[:needed])
+                sorted_front = sorted(
+                    front, key=lambda c: c.crowding_distance, reverse=True
+                )
+                for ind in sorted_front:
+                    struct_key = (ind.mask_string, ind.latent_dim, ind.hidden_dim)
+                    if struct_key not in seen_structures:
+                        seen_structures.add(struct_key)
+                        new_population.append(ind)
+                        if len(new_population) >= self.population_size:
+                            break
+                    else:
+                        overflow_pool.append(ind)
+                if len(new_population) >= self.population_size:
                     break
+
+            # If diversity filtering left open slots, backfill from overflow_pool
+            if len(new_population) < self.population_size:
+                for ind in overflow_pool:
+                    new_population.append(ind)
+                    if len(new_population) >= self.population_size:
+                        break
+
+            # If still short, backfill with random immigrants
+            while len(new_population) < self.population_size:
+                immigrant = Chromosome.random(rng=self.rng)
+                evaluator.evaluate(immigrant)
+                new_population.append(immigrant)
 
             population = new_population
 
@@ -755,7 +814,7 @@ class GeneticArchitectureSearchOrchestrator:
             for front in fronts:
                 calculate_crowding_distance(front)
 
-            # Record history
+            # Record history and incrementally persist
             _record_generation(gen, population)
 
             # Early stopping check on F_0 best PR-AUC

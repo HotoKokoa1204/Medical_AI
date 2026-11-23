@@ -175,8 +175,7 @@ def main() -> int:
     audit_df = pd.DataFrame(
         {
             "record_id": [
-                f"{pid}_{yr}"
-                for pid, yr in zip(train_raw["PatientID"], year_series)
+                f"{pid}_{yr}" for pid, yr in zip(train_raw["PatientID"], year_series)
             ],
             "PatientID": train_raw["PatientID"].values,
             "year": year_series.values,
