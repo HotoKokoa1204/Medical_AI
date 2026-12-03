@@ -2,19 +2,22 @@
 Stage: Library
 Author: KafuuChino
 Date: 2026-11-04
-Description: Mixture-of-Experts package for Tabular VAE Representation, Gating,
-and Test-Set Benchmark Evaluation.
+Description: Mixture-of-Experts package for Dynamic Tabular VAE Representation,
+Sub-Expert Gating, NSGA-II Genetic Architecture Search, and Test Evaluation.
 """
 
 from agilab_lib.moe.evaluator import (
     BASE_EXPERT_MODELS,
-    BENCHMARK_METRIC_COLUMNS,
+    DEFAULT_EXPERT_COLUMNS,
     DEFAULT_TEST_EXPERT_COLUMNS,
-    MoEEvaluationResult,
     SubExpertGatingEvaluator,
-    evaluate_moe_on_test_set,
-    generate_moe_benchmark_reports,
-    run_moe_evaluation_pipeline,
+    extract_expert_probabilities,
+    get_agilab_mirror_root,
+    mirror_artifact_to_agilab,
+    resolve_path,
+    save_moe_gate,
+    train_single_gating_network,
+    verify_zero_patient_leakage,
 )
 from agilab_lib.moe.gating import (
     CLAMP_MAX,
@@ -52,32 +55,12 @@ from agilab_lib.moe.search_orchestrator import (
     generate_champion_markdown_report,
     select_champion,
 )
-from agilab_lib.moe.trainer import (
-    DEFAULT_EXPERT_COLUMNS,
+from agilab_lib.moe.vae_cache import (
     EXCLUDED_TABULAR_COLUMNS,
-    MoETrainingResult,
-    extract_expert_probabilities,
-    extract_latent_representations,
-    load_moe_gate,
-    run_moe_pipeline,
-    save_moe_gate,
-    train_moe_cv_and_gate,
-    train_single_gating_network,
-    verify_zero_patient_leakage,
-)
-from agilab_lib.moe.vae import (
+    DynamicVAELatentCache,
     TabularVAE,
     compute_vae_loss,
     identify_feature_types,
-    load_tabular_vae,
-    train_tabular_vae,
-)
-from agilab_lib.moe.vae_cache import (
-    DynamicVAELatentCache,
-)
-from agilab_lib.moe.visualization import (
-    plot_moe_gating_weights_distribution,
-    plot_moe_roc_pr_comparison,
 )
 
 __all__ = [
@@ -89,30 +72,19 @@ __all__ = [
     "TabularVAE",
     "compute_vae_loss",
     "identify_feature_types",
-    "train_tabular_vae",
-    "load_tabular_vae",
     "DynamicVAELatentCache",
+    "EXCLUDED_TABULAR_COLUMNS",
+    "BASE_EXPERT_MODELS",
     "DEFAULT_EXPERT_COLUMNS",
     "DEFAULT_TEST_EXPERT_COLUMNS",
-    "BASE_EXPERT_MODELS",
-    "BENCHMARK_METRIC_COLUMNS",
-    "EXCLUDED_TABULAR_COLUMNS",
-    "verify_zero_patient_leakage",
-    "extract_latent_representations",
-    "extract_expert_probabilities",
-    "train_single_gating_network",
-    "train_moe_cv_and_gate",
-    "save_moe_gate",
-    "load_moe_gate",
-    "run_moe_pipeline",
-    "MoETrainingResult",
-    "evaluate_moe_on_test_set",
-    "generate_moe_benchmark_reports",
-    "run_moe_evaluation_pipeline",
-    "MoEEvaluationResult",
     "SubExpertGatingEvaluator",
-    "plot_moe_roc_pr_comparison",
-    "plot_moe_gating_weights_distribution",
+    "extract_expert_probabilities",
+    "get_agilab_mirror_root",
+    "mirror_artifact_to_agilab",
+    "resolve_path",
+    "save_moe_gate",
+    "train_single_gating_network",
+    "verify_zero_patient_leakage",
     "Chromosome",
     "IntCallable",
     "LATENT_DIM_BOUNDS",

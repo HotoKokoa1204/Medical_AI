@@ -2,8 +2,9 @@
 Stage: Library
 Author: KafuuChino
 Date: 2026-11-22
-Description: Dynamic on-demand VAE latent cache and multi-scale feature store
-for Mixture-of-Experts architecture search according to ADR-0005.
+Description: Tabular Variational Autoencoder (VAE) representation learning and
+dynamic on-demand latent cache for Mixture-of-Experts architecture search
+according to ADR-0003 and ADR-0005.
 """
 
 from __future__ import annotations
@@ -15,17 +16,13 @@ from typing import Sequence
 import numpy as np
 import pandas as pd
 import torch
+import torch.nn as nn
+import torch.nn.functional as F  # noqa: N812
 from torch.utils.data import DataLoader, TensorDataset
-
-from agilab_lib.moe.vae import (
-    TabularVAE,
-    compute_vae_loss,
-    identify_feature_types,
-)
 
 logger = logging.getLogger(__name__)
 
-# Quarantined clinical metadata and target columns excluded from VAE encoding
+# Canonical 11 quarantined clinical metadata and target columns excluded from VAE
 EXCLUDED_TABULAR_COLUMNS: tuple[str, ...] = (
     "PatientID",
     "index_date",
@@ -39,6 +36,244 @@ EXCLUDED_TABULAR_COLUMNS: tuple[str, ...] = (
     "首次出現年度",
     "醫療狀態",
 )
+
+
+class TabularVAE(nn.Module):
+    """Variational Autoencoder for mixed continuous and binary tabular data.
+
+    Compresses high-dimensional patient tabular features into a regularized,
+    continuous latent space for downstream gating and representation learning.
+    Architectural layers follow ADR-0003: Linear, LayerNorm, LeakyReLU(0.2),
+    Dropout, and Linear projections for both encoder and decoder.
+
+    Attributes:
+        input_dim: Number of input features (default 143).
+        latent_dim: Dimensionality of latent Gaussian representation (default 32).
+        hidden_dim: Dimensionality of intermediate hidden representations (default 64).
+        dropout_rate: Dropout probability in encoder and decoder (default 0.1).
+        encoder: Encoder neural network mapping input to latent parameters.
+        decoder: Decoder neural network reconstructing inputs from latent samples.
+    """
+
+    def __init__(
+        self,
+        input_dim: int = 143,
+        latent_dim: int = 32,
+        hidden_dim: int = 64,
+        dropout_rate: float = 0.1,
+    ) -> None:
+        """Initialize TabularVAE modules.
+
+        Args:
+            input_dim: Number of input tabular feature dimensions.
+            latent_dim: Dimensionality of compressed latent representation.
+            hidden_dim: Hidden layer dimension for encoder and decoder.
+            dropout_rate: Dropout regularization probability.
+        """
+        super().__init__()
+        self.input_dim = input_dim
+        self.latent_dim = latent_dim
+        self.hidden_dim = hidden_dim
+        self.dropout_rate = dropout_rate
+
+        self.encoder = nn.Sequential(
+            nn.Linear(input_dim, hidden_dim),
+            nn.LayerNorm(hidden_dim),
+            nn.LeakyReLU(0.2),
+            nn.Dropout(dropout_rate),
+            nn.Linear(hidden_dim, latent_dim * 2),
+        )
+
+        self.decoder = nn.Sequential(
+            nn.Linear(latent_dim, hidden_dim),
+            nn.LayerNorm(hidden_dim),
+            nn.LeakyReLU(0.2),
+            nn.Dropout(dropout_rate),
+            nn.Linear(hidden_dim, input_dim),
+        )
+
+    def reparameterize(self, mu: torch.Tensor, logvar: torch.Tensor) -> torch.Tensor:
+        """Apply the reparameterization trick to sample from latent Gaussian.
+
+        Args:
+            mu: Mean tensor of the latent distribution.
+            logvar: Log-variance tensor of the latent distribution.
+
+        Returns:
+            Sampled latent vector z = mu + eps * exp(0.5 * logvar).
+        """
+        std = torch.exp(0.5 * logvar)
+        eps = torch.randn_like(std)
+        return mu + eps * std
+
+    def forward(
+        self, x: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Perform forward pass through encoder, reparameterization, and decoder.
+
+        Args:
+            x: Input feature tensor of shape (batch_size, input_dim).
+
+        Returns:
+            Tuple of (x_recon, mu, logvar) containing the reconstructed features,
+            the latent distribution mean, and the latent log-variance.
+        """
+        orig_device = x.device
+        param_device = next(self.parameters()).device
+        if x.device != param_device:
+            x = x.to(param_device)
+
+        h = self.encoder(x)
+        mu = h[:, : self.latent_dim]
+        logvar = h[:, self.latent_dim :]
+        z = self.reparameterize(mu, logvar)
+        x_recon = self.decoder(z)
+
+        if orig_device != param_device:
+            return x_recon.to(orig_device), mu.to(orig_device), logvar.to(orig_device)
+        return x_recon, mu, logvar
+
+    def encode(self, x: torch.Tensor) -> torch.Tensor:
+        """Extract deterministic latent mean representation without gradients.
+
+        Serves as a fixed clinical phenotype feature extractor (ADR-0003),
+        disabling dropout and gradient computation to eliminate gradient interference.
+        The returned tensor is automatically placed on the same device as the input.
+
+        Args:
+            x: Input feature tensor of shape (batch_size, input_dim).
+
+        Returns:
+            Detached latent mean tensor of shape (batch_size, latent_dim).
+        """
+        orig_device = x.device
+        param_device = next(self.parameters()).device
+        if x.device != param_device:
+            x = x.to(param_device)
+
+        was_training = self.training
+        self.eval()
+        try:
+            with torch.no_grad():
+                h = self.encoder(x)
+                mu = h[:, : self.latent_dim]
+                detached_mu = mu.detach()
+                if orig_device != param_device:
+                    return detached_mu.to(orig_device)
+                return detached_mu
+        finally:
+            if was_training:
+                self.train()
+
+
+def compute_vae_loss(
+    x: torch.Tensor,
+    x_recon: torch.Tensor,
+    mu: torch.Tensor,
+    logvar: torch.Tensor,
+    continuous_indices: Sequence[int],
+    binary_indices: Sequence[int],
+    beta: float = 0.01,
+) -> tuple[torch.Tensor, dict[str, float]]:
+    """Compute Evidence Lower Bound (ELBO) loss for mixed tabular data.
+
+    Evaluates Mean Squared Error (MSE) on continuous features, Binary Cross-Entropy
+    with logits on binary comorbidity flags, and analytical KL divergence against
+    a standard Gaussian prior N(0, I) weighted by beta.
+
+    Args:
+        x: Ground truth input feature tensor of shape (batch_size, input_dim).
+        x_recon: Reconstructed feature tensor of shape (batch_size, input_dim).
+        mu: Latent distribution mean tensor of shape (batch_size, latent_dim).
+        logvar: Latent distribution log-variance of shape (batch_size, latent_dim).
+        continuous_indices: Column indices corresponding to continuous features.
+        binary_indices: Column indices corresponding to binary features.
+        beta: Weighting hyperparameter on the KL divergence term (default 0.01).
+
+    Returns:
+        Tuple of (total_loss, metrics_dict) where total_loss is a scalar Tensor
+        suitable for backward(), and metrics_dict contains float metrics.
+    """
+    batch_size = x.size(0)
+    cont_idx = list(continuous_indices)
+    bin_idx = list(binary_indices)
+
+    # 1. Continuous reconstruction loss (MSE)
+    if len(cont_idx) > 0:
+        mse_loss = F.mse_loss(
+            x_recon[:, cont_idx],
+            x[:, cont_idx],
+            reduction="mean",
+        )
+    else:
+        mse_loss = torch.tensor(0.0, device=x.device, dtype=x.dtype)
+
+    # 2. Binary reconstruction loss (BCE with logits)
+    if len(bin_idx) > 0:
+        target_bin = torch.clamp(x[:, bin_idx], 0.0, 1.0)
+        bce_loss = F.binary_cross_entropy_with_logits(
+            x_recon[:, bin_idx],
+            target_bin,
+            reduction="mean",
+        )
+    else:
+        bce_loss = torch.tensor(0.0, device=x.device, dtype=x.dtype)
+
+    recon_loss = mse_loss + bce_loss
+
+    # 3. KL Divergence with numerical clamping:
+    # -0.5 * sum(1 + logvar - mu^2 - exp(logvar)) / batch_size
+    logvar_clamped = torch.clamp(logvar, min=-20.0, max=20.0)
+    kl_loss = (
+        -0.5
+        * torch.sum(1.0 + logvar_clamped - mu.pow(2) - logvar_clamped.exp())
+        / max(batch_size, 1)
+    )
+
+    total_loss = recon_loss + beta * kl_loss
+
+    metrics = {
+        "loss": float(total_loss.item()),
+        "recon_loss": float(recon_loss.item()),
+        "mse_loss": float(mse_loss.item()),
+        "bce_loss": float(bce_loss.item()),
+        "kl_loss": float(kl_loss.item()),
+    }
+    return total_loss, metrics
+
+
+def identify_feature_types(
+    df: pd.DataFrame, feature_cols: Sequence[str]
+) -> tuple[list[int], list[int]]:
+    """Identify column indices of continuous and binary features.
+
+    Examines unique values and data types to partition feature columns into
+    continuous and binary subsets. Columns whose non-null values are a subset
+    of {0, 1} or have boolean dtypes are classified as binary.
+
+    Args:
+        df: Input DataFrame containing the feature columns.
+        feature_cols: Ordered sequence of feature column names.
+
+    Returns:
+        Tuple of (continuous_indices, binary_indices) where elements are 0-based
+        integer indices relative to feature_cols.
+    """
+    continuous_indices: list[int] = []
+    binary_indices: list[int] = []
+
+    for idx, col in enumerate(feature_cols):
+        series = df[col].dropna()
+        is_bool = pd.api.types.is_bool_dtype(series.dtype)
+        unique_vals = set(series.unique())
+        is_bin = is_bool or unique_vals.issubset({0, 1, 0.0, 1.0})
+
+        if is_bin:
+            binary_indices.append(idx)
+        else:
+            continuous_indices.append(idx)
+
+    return continuous_indices, binary_indices
 
 
 class DynamicVAELatentCache:
@@ -162,6 +397,19 @@ class DynamicVAELatentCache:
         self._cache: dict[int, tuple[torch.Tensor, torch.Tensor]] = {}
         self._models: dict[int, TabularVAE] = {}
 
+    def _checkpoint_path(self, latent_dim: int) -> Path:
+        """Build the on-disk checkpoint path for a given latent dimension."""
+        return self.checkpoint_dir / f"tabular_vae_{latent_dim}d.pt"
+
+    def _build_vae(self, latent_dim: int) -> TabularVAE:
+        """Instantiate a TabularVAE configured with cache architecture settings."""
+        return TabularVAE(
+            input_dim=self.input_dim,
+            latent_dim=latent_dim,
+            hidden_dim=self.hidden_dim,
+            dropout_rate=self.dropout_rate,
+        )
+
     def is_cached_in_memory(self, latent_dim: int) -> bool:
         """Check if the given latent dimension is already cached in memory.
 
@@ -182,8 +430,7 @@ class DynamicVAELatentCache:
         Returns:
             True if the checkpoint file exists, False otherwise.
         """
-        ckpt_path = self.checkpoint_dir / f"tabular_vae_{latent_dim}d.pt"
-        return ckpt_path.exists()
+        return self._checkpoint_path(latent_dim).exists()
 
     def clear_memory_cache(self) -> None:
         """Clear in-memory latent and model caches without deleting disk checkpoints."""
@@ -204,12 +451,7 @@ class DynamicVAELatentCache:
         if torch.cuda.is_available() and self.device.type == "cuda":
             torch.cuda.manual_seed_all(self.seed)
 
-        model = TabularVAE(
-            input_dim=self.input_dim,
-            latent_dim=latent_dim,
-            hidden_dim=self.hidden_dim,
-            dropout_rate=self.dropout_rate,
-        ).to(self.device)
+        model = self._build_vae(latent_dim).to(self.device)
 
         dataset = TensorDataset(self._x_train)
         dataloader = DataLoader(
@@ -249,7 +491,7 @@ class DynamicVAELatentCache:
         model.eval()
 
         # Save state_dict with CPU weights for portable cross-device loading
-        ckpt_path = self.checkpoint_dir / f"tabular_vae_{latent_dim}d.pt"
+        ckpt_path = self._checkpoint_path(latent_dim)
         torch.save(model.cpu().state_dict(), ckpt_path)
         model.to(self.device)
         logger.info("Persisted TabularVAE checkpoint to %s", ckpt_path)
@@ -265,13 +507,8 @@ class DynamicVAELatentCache:
         Returns:
             Loaded TabularVAE model in eval mode.
         """
-        ckpt_path = self.checkpoint_dir / f"tabular_vae_{latent_dim}d.pt"
-        model = TabularVAE(
-            input_dim=self.input_dim,
-            latent_dim=latent_dim,
-            hidden_dim=self.hidden_dim,
-            dropout_rate=self.dropout_rate,
-        )
+        ckpt_path = self._checkpoint_path(latent_dim)
+        model = self._build_vae(latent_dim)
         state_dict = torch.load(ckpt_path, map_location="cpu", weights_only=True)
         if isinstance(state_dict, dict) and "state_dict" in state_dict:
             model.load_state_dict(state_dict["state_dict"])
@@ -293,21 +530,15 @@ class DynamicVAELatentCache:
             x: Input tensor of shape (N, input_dim).
 
         Returns:
-            Detached latent representation tensor of shape (N, latent_dim).
+            Detached latent representation tensor of shape (N, latent_dim) on CPU.
         """
-        was_training = model.training
-        model.eval()
         latent_batches: list[torch.Tensor] = []
         num_samples = len(x)
 
-        with torch.no_grad():
-            for start_idx in range(0, num_samples, self.batch_size):
-                batch = x[start_idx : start_idx + self.batch_size].to(self.device)
-                z_batch = model.encode(batch)
-                latent_batches.append(z_batch.detach().cpu())
-
-        if was_training:
-            model.train()
+        for start_idx in range(0, num_samples, self.batch_size):
+            batch = x[start_idx : start_idx + self.batch_size].to(self.device)
+            z_batch = model.encode(batch)
+            latent_batches.append(z_batch.cpu())
 
         return torch.cat(latent_batches, dim=0)
 
@@ -328,8 +559,7 @@ class DynamicVAELatentCache:
         if latent_dim in self._models:
             return self._models[latent_dim]
 
-        ckpt_path = self.checkpoint_dir / f"tabular_vae_{latent_dim}d.pt"
-        if ckpt_path.exists():
+        if self._checkpoint_path(latent_dim).exists():
             model = self._load_vae(latent_dim)
         else:
             model = self._train_vae(latent_dim)
@@ -375,3 +605,12 @@ class DynamicVAELatentCache:
         if device is not None:
             return z_train.to(device), z_test.to(device)
         return z_train, z_test
+
+
+__all__ = [
+    "EXCLUDED_TABULAR_COLUMNS",
+    "DynamicVAELatentCache",
+    "TabularVAE",
+    "compute_vae_loss",
+    "identify_feature_types",
+]

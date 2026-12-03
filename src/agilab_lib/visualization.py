@@ -24,11 +24,6 @@ from sklearn.metrics import (
     roc_curve,
 )
 
-from agilab_lib.moe.visualization import (
-    plot_moe_gating_weights_distribution,
-    plot_moe_roc_pr_comparison,
-)
-
 matplotlib.use("Agg")
 plt.rcParams["font.sans-serif"] = [
     "Microsoft JhengHei",
@@ -956,6 +951,4 @@ __all__ = [
     "plot_benchmark_roc_curves",
     "plot_benchmark_pr_curves",
     "plot_top_feature_importance",
-    "plot_moe_roc_pr_comparison",
-    "plot_moe_gating_weights_distribution",
 ]

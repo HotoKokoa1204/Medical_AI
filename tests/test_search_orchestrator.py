@@ -23,6 +23,7 @@ import torch  # noqa: E402
 
 from agilab_lib.moe.evaluator import (  # noqa: E402
     BASE_EXPERT_MODELS,
+    DEFAULT_EXPERT_COLUMNS,
     DEFAULT_TEST_EXPERT_COLUMNS,
 )
 from agilab_lib.moe.genetic import Chromosome  # noqa: E402
@@ -32,7 +33,6 @@ from agilab_lib.moe.search_orchestrator import (  # noqa: E402
     generate_champion_markdown_report,
     select_champion,
 )
-from agilab_lib.moe.trainer import DEFAULT_EXPERT_COLUMNS  # noqa: E402
 from agilab_lib.moe.vae_cache import DynamicVAELatentCache  # noqa: E402
 
 
@@ -159,9 +159,9 @@ def synthetic_experiment_data() -> tuple[
 
 
 def test_select_champion_pure_pr_auc_dominance() -> None:
-    """Assert candidate with highest PR-AUC is selected when delta > 0.002."""
+    """Assert candidate with highest PR-AUC is selected when delta > 1e-4."""
     c1 = _make_chromosome(pr_auc=0.7650, brier=0.1000)
-    c2 = _make_chromosome(pr_auc=0.7620, brier=0.0500)  # delta = 0.0030 > 0.002
+    c2 = _make_chromosome(pr_auc=0.7620, brier=0.0500)  # delta = 0.0030 > 1e-4
 
     pareto_front = [c1, c2]
     champion = select_champion(pareto_front)
@@ -170,27 +170,31 @@ def test_select_champion_pure_pr_auc_dominance() -> None:
 
 
 def test_select_champion_brier_tie_breaker_within_delta() -> None:
-    """Assert lowest Brier score breaks ties when delta PR-AUC <= 0.002."""
-    c1 = _make_chromosome(pr_auc=0.7650, brier=0.0900)
-    c2 = _make_chromosome(pr_auc=0.7640, brier=0.0750)  # delta = 0.0010 <= 0.002
-    c3 = _make_chromosome(pr_auc=0.7610, brier=0.0600)  # delta = 0.0040 > 0.002
+    """Assert lowest Brier score breaks ties when delta PR-AUC <= tolerance."""
+    c1 = _make_chromosome(pr_auc=0.76500, brier=0.0900)
+    c2 = _make_chromosome(pr_auc=0.76495, brier=0.0750)  # delta = 5e-5 <= 1e-4
+    c3 = _make_chromosome(pr_auc=0.76400, brier=0.0600)  # delta = 1e-3 > 1e-4
 
     pareto_front = [c1, c2, c3]
     champion = select_champion(pareto_front)
     assert champion is c2
-    assert champion.fitness == (0.7640, 0.0750)
+    assert champion.fitness == (0.76495, 0.0750)
+
+    # Explicit wider tolerance window includes c3
+    champion_wide = select_champion(pareto_front, pr_auc_tolerance=0.002)
+    assert champion_wide is c3
 
 
 def test_select_champion_exact_boundary_conditions() -> None:
-    """Assert exact boundary condition at delta PR-AUC == 0.002."""
-    # Exactly delta = 0.0020
+    """Assert exact boundary condition at default delta PR-AUC == 1e-4."""
+    # Exactly delta = 1e-4
     c1 = _make_chromosome(pr_auc=0.7650, brier=0.0900)
-    c2 = _make_chromosome(pr_auc=0.7630, brier=0.0800)
+    c2 = _make_chromosome(pr_auc=0.7649, brier=0.0800)
     champion = select_champion([c1, c2])
     assert champion is c2
 
-    # Just over boundary: delta = 0.0021
-    c3 = _make_chromosome(pr_auc=0.7629, brier=0.0700)
+    # Just over boundary: delta = 2e-4
+    c3 = _make_chromosome(pr_auc=0.7648, brier=0.0700)
     champion_over = select_champion([c1, c3])
     assert champion_over is c1
 
@@ -223,14 +227,15 @@ def test_select_champion_unevaluated_raises() -> None:
 
 
 def test_orchestrator_initialization_defaults() -> None:
-    """Verify default hyperparameter configuration of the orchestrator."""
+    """Verify default GA 2.0 hyperparameter configuration of the orchestrator."""
     orch = GeneticArchitectureSearchOrchestrator()
-    assert orch.population_size == 20
-    assert orch.generations == 10
+    assert orch.population_size == 50
+    assert orch.generations == 40
     assert orch.tournament_k == 3
-    assert orch.p_crossover == 0.8
-    assert orch.p_mutation == 0.15
-    assert orch.patience == 3
+    assert orch.p_crossover == 0.85
+    assert orch.p_mutation == 0.20
+    assert orch.patience == 10
+    assert orch.pr_auc_tolerance == 1e-4
     assert orch.seed == 42
 
 
@@ -555,8 +560,17 @@ def test_generate_champion_markdown_report() -> None:
 
 
 def test_cli_argument_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verify CLI argument parser in scripts/run_genetic_architecture_search.py."""
+    """Verify CLI argument parser defaults and overrides in genetic search CLI."""
     from scripts.run_genetic_architecture_search import parse_args
+
+    monkeypatch.setattr("sys.argv", ["run_genetic_architecture_search.py"])
+    defaults = parse_args()
+    assert defaults.pop_size == 50
+    assert defaults.generations == 40
+    assert defaults.p_crossover == 0.85
+    assert defaults.p_mutation == 0.20
+    assert defaults.patience == 10
+    assert defaults.pr_auc_tolerance == 1e-4
 
     monkeypatch.setattr(
         "sys.argv",

@@ -16,10 +16,10 @@ import pandas as pd
 import pytest
 import torch
 
-from agilab_lib.moe.vae import TabularVAE
 from agilab_lib.moe.vae_cache import (
     EXCLUDED_TABULAR_COLUMNS,
     DynamicVAELatentCache,
+    TabularVAE,
 )
 
 

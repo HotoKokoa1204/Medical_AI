@@ -31,13 +31,15 @@ import torch  # noqa: E402
 from agilab_lib.moe.evaluator import (  # noqa: E402
     SubExpertGatingEvaluator,
     mirror_artifact_to_agilab,
+    resolve_path,
+    save_moe_gate,
 )
 from agilab_lib.moe.genetic import create_elite_seed_chromosomes  # noqa: E402
 from agilab_lib.moe.search_orchestrator import (  # noqa: E402
+    CHAMPION_PR_AUC_DELTA_TOLERANCE,
     GeneticArchitectureSearchOrchestrator,
     generate_champion_markdown_report,
 )
-from agilab_lib.moe.trainer import resolve_path, save_moe_gate  # noqa: E402
 from agilab_lib.moe.vae_cache import DynamicVAELatentCache  # noqa: E402
 
 logging.basicConfig(
@@ -122,14 +124,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--pop-size",
         type=int,
-        default=20,
-        help="Population size N per generation (default: 20).",
+        default=50,
+        help="Population size N per generation (default: 50).",
     )
     parser.add_argument(
         "--generations",
         type=int,
-        default=10,
-        help="Maximum number of evolutionary generations (default: 10).",
+        default=40,
+        help="Maximum number of evolutionary generations (default: 40).",
     )
     parser.add_argument(
         "--tournament-k",
@@ -140,25 +142,25 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--p-crossover",
         type=float,
-        default=0.8,
-        help="Probability of crossover (default: 0.8).",
+        default=0.85,
+        help="Probability of crossover (default: 0.85).",
     )
     parser.add_argument(
         "--p-mutation",
         type=float,
-        default=0.15,
-        help="Probability of mutation (default: 0.15).",
+        default=0.20,
+        help="Probability of mutation (default: 0.20).",
     )
     parser.add_argument(
         "--patience",
         type=int,
-        default=3,
-        help="Early stopping patience in generations (default: 3).",
+        default=10,
+        help="Early stopping patience in generations (default: 10).",
     )
     parser.add_argument(
         "--pr-auc-tolerance",
         type=float,
-        default=1e-4,
+        default=CHAMPION_PR_AUC_DELTA_TOLERANCE,
         help="PR-AUC tolerance window for Brier score tie-breaker (default: 1e-4).",
     )
     parser.add_argument(
@@ -337,18 +339,10 @@ def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
 
     # 6. Evaluate Champion on untouched test cohort
     logger.info("Evaluating Champion on untouched test cohort (N=%d)...", len(df_test))
-    eval_result = orchestrator.evaluate_champion_on_test(
-        champion=champion,
-        df_train=df_train,
-        df_folds=df_folds,
+    eval_result = evaluator.evaluate_test(
+        chromosome=champion,
         df_test=df_test,
-        df_oof=df_oof,
         df_test_preds=df_test_preds,
-        vae_cache=vae_cache,
-        device=target_device,
-        epochs=args.epochs,
-        batch_size=args.batch_size,
-        seed=args.seed,
     )
 
     # 7. Generate and save Markdown Champion summary report

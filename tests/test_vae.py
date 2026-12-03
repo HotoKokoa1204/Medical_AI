@@ -3,23 +3,20 @@ Stage: Test
 Author: KafuuChino
 Date: 2026-11-04
 Description: Unit tests for Tabular VAE representation learning architecture,
-loss computation, feature identification, and checkpointing.
+loss computation, feature identification, and quarantined column exclusion.
 """
 
 from __future__ import annotations
-
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import torch
 
-from agilab_lib.moe.vae import (
+from agilab_lib.moe.vae_cache import (
+    EXCLUDED_TABULAR_COLUMNS,
     TabularVAE,
     compute_vae_loss,
     identify_feature_types,
-    load_tabular_vae,
-    train_tabular_vae,
 )
 
 
@@ -147,58 +144,20 @@ def test_identify_feature_types() -> None:
     assert set(cont_idx).isdisjoint(set(bin_idx))
 
 
-def test_train_tabular_vae_pipeline(tmp_path: Path) -> None:
-    """Assert train_tabular_vae trains, tracks metrics, and saves checkpoint."""
-    num_samples = 64
-    num_cont = 51
-    num_bin = 92
-    feature_cols = [f"c_{i}" for i in range(num_cont)] + [
-        f"b_{j}" for j in range(num_bin)
-    ]
-
-    rng = np.random.default_rng(42)
-    cont_vals = rng.standard_normal(size=(num_samples, num_cont))
-    bin_vals = rng.integers(0, 2, size=(num_samples, num_bin))
-
-    df = pd.DataFrame(
-        np.hstack([cont_vals, bin_vals]),
-        columns=feature_cols,
-    )
-    df["is_death_3yr"] = rng.integers(0, 2, size=num_samples)
-    df["fold"] = rng.integers(0, 5, size=num_samples)
-
-    temp_data_path = tmp_path / "mock_train.parquet"
-    df.to_parquet(temp_data_path)
-
-    checkpoint_file = tmp_path / "checkpoints" / "tabular_vae.pt"
-
-    epochs = 3
-    model, history = train_tabular_vae(
-        data_path=str(temp_data_path),
-        checkpoint_path=str(checkpoint_file),
-        epochs=epochs,
-        batch_size=16,
-        lr=1e-3,
-        seed=42,
-    )
-
-    assert isinstance(model, TabularVAE)
-    assert checkpoint_file.exists()
-    assert len(history["loss"]) == epochs
-    assert history["loss"][-1] < history["loss"][0]
-
-    # Test roundtrip checkpoint loading
-    loaded_model = load_tabular_vae(checkpoint_path=str(checkpoint_file), input_dim=143)
-    x_test = torch.tensor(df[feature_cols].values[:4].astype(np.float32))
-
-    orig_z = model.encode(x_test)
-    loaded_z = loaded_model.encode(x_test)
-    assert torch.allclose(orig_z, loaded_z, atol=1e-6)
-
-
 def test_excluded_columns_definition() -> None:
-    """Assert EXCLUDED_COLUMNS contains the quarantined metadata and target columns."""
-    from agilab_lib.moe.vae import EXCLUDED_COLUMNS
-
-    required = {"record_id", "PatientID", "year", "fold", "is_death_3yr", "is_death"}
-    assert required.issubset(set(EXCLUDED_COLUMNS))
+    """Assert canonical 11-column EXCLUDED_TABULAR_COLUMNS quarantines metadata."""
+    expected = {
+        "PatientID",
+        "index_date",
+        "First_HD_date",
+        "year",
+        "fold",
+        "is_death_3yr",
+        "is_death",
+        "record_id",
+        "報告年度",
+        "首次出現年度",
+        "醫療狀態",
+    }
+    assert len(EXCLUDED_TABULAR_COLUMNS) == 11
+    assert set(EXCLUDED_TABULAR_COLUMNS) == expected

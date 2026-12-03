@@ -10,20 +10,14 @@ according to ADR-0005 and Ticket #21.
 from __future__ import annotations
 
 import logging
+import random
 from pathlib import Path
 from typing import Any, Sequence
 
-import numpy as np
 import pandas as pd
 import torch
 
-from agilab_lib.modeling import calculate_metrics, find_optimal_threshold
-from agilab_lib.moe.evaluator import (
-    BASE_EXPERT_MODELS,
-    DEFAULT_TEST_EXPERT_COLUMNS,
-    SubExpertGatingEvaluator,
-)
-from agilab_lib.moe.gating import CLAMP_MAX, CLAMP_MIN, MoEGatingNetwork
+from agilab_lib.moe.evaluator import SubExpertGatingEvaluator
 from agilab_lib.moe.genetic import (
     Chromosome,
     calculate_crowding_distance,
@@ -32,18 +26,12 @@ from agilab_lib.moe.genetic import (
     mutate_chromosome,
     tournament_selection,
 )
-from agilab_lib.moe.trainer import (
-    DEFAULT_EXPERT_COLUMNS,
-    extract_expert_probabilities,
-    train_single_gating_network,
-    verify_zero_patient_leakage,
-)
 from agilab_lib.moe.vae_cache import DynamicVAELatentCache
 
 logger = logging.getLogger(__name__)
 
-# Canonical tie-breaker window for PR-AUC dominance per ADR-0005
-CHAMPION_PR_AUC_DELTA_TOLERANCE: float = 0.002
+# Canonical tie-breaker window for PR-AUC dominance per ADR-0005 (GA 2.0)
+CHAMPION_PR_AUC_DELTA_TOLERANCE: float = 1e-4
 # Early stopping threshold on Pareto front maximum PR-AUC improvement
 EARLY_STOPPING_MIN_DELTA: float = 1e-4
 
@@ -121,17 +109,9 @@ def evaluate_champion_on_test(
 ) -> dict[str, Any]:
     """Execute single-pass generalization evaluation of champion on test cohort.
 
-    Meta-trains 5 fold gating networks using champion hyperparameters, calibrates
-    optimal decision threshold T* on out-of-fold predictions, applies 5-fold ensemble
-    average to uncurated test cohort (N=1,112), computes all 7 clinical metrics
-    (ROC-AUC, PR-AUC, Brier score, Accuracy, Sensitivity, Specificity, F1-score,
-    Cohen's Kappa), and quantifies dynamic expert routing weight allocations.
-
-    Guarantees:
-        - Invariant 4: Asserts zero patient leakage across cross-validation folds.
-        - Invariant 6: Enforces test cohort non-contamination and label identity.
-        - Invariant 2: Softmax partition of unity (weights sum to 1.0).
-        - Invariant 3: Convex combination probability bounds.
+    Delegates directly to `SubExpertGatingEvaluator.evaluate_test` so OOF search
+    and final test evaluation share the exact same 5-fold CV gating loop and
+    anti-leakage invariant checks.
 
     Args:
         champion: Designated Champion Chromosome.
@@ -155,234 +135,32 @@ def evaluate_champion_on_test(
 
     Raises:
         ValueError: If champion has 0 active experts or columns are missing.
-        RuntimeError: If Invariant 4 or Invariant 6 is violated.
+        RuntimeError: If Invariant 2, 3, 4, or 6 is violated.
     """
-    target_device = (
-        torch.device(device)
-        if device is not None
-        else torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    n_splits = (
+        int(df_folds[fold_col].nunique())
+        if fold_col in df_folds.columns and df_folds[fold_col].nunique() > 0
+        else 5
     )
-
-    # 1. Invariant 4: Assert zero patient leakage across cross-validation folds
-    if patient_col in df_folds.columns:
-        verify_zero_patient_leakage(
-            df_folds, n_splits=5, patient_col=patient_col, fold_col=fold_col
-        )
-    elif patient_col in df_train.columns:
-        temp_folds = df_folds.copy()
-        temp_folds[patient_col] = df_train[patient_col].values
-        verify_zero_patient_leakage(
-            temp_folds, n_splits=5, patient_col=patient_col, fold_col=fold_col
-        )
-
-    # 2. Invariant 6: Assert test set non-contamination and label consistency
-    if len(df_test) != len(df_test_preds):
-        raise RuntimeError(
-            f"Invariant 6 violation: test feature length ({len(df_test)}) does not "
-            f"match test predictions length ({len(df_test_preds)})."
-        )
-    if target_col not in df_test.columns:
-        raise RuntimeError(
-            f"Invariant 6 violation: '{target_col}' missing from test features."
-        )
-    if target_col not in df_test_preds.columns:
-        raise RuntimeError(
-            f"Invariant 6 violation: '{target_col}' missing from test predictions."
-        )
-
-    y_test_feat = df_test[target_col].to_numpy(dtype=int)
-    y_test_pred = df_test_preds[target_col].to_numpy(dtype=int)
-    if not np.array_equal(y_test_feat, y_test_pred):
-        raise RuntimeError(
-            "Invariant 6 violation: Ground truth labels in test features and "
-            "baseline predictions do not match."
-        )
-
-    # 3. Active expert subset verification
-    active_indices = [i for i, m in enumerate(champion.expert_mask) if m]
-    if len(active_indices) == 0:
-        raise ValueError("Champion has 0 active experts. Cannot evaluate.")
-
-    active_expert_names = [BASE_EXPERT_MODELS[i] for i in active_indices]
-
-    # Resolve active columns in OOF predictions
-    if all(c in df_oof.columns for c in DEFAULT_EXPERT_COLUMNS):
-        active_oof_cols = [DEFAULT_EXPERT_COLUMNS[i] for i in active_indices]
-    else:
-        active_oof_cols = [f"{m}_oof_prob" for m in active_expert_names]
-
-    # Resolve active columns in Test predictions
-    if all(c in df_test_preds.columns for c in DEFAULT_TEST_EXPERT_COLUMNS):
-        active_test_cols = [DEFAULT_TEST_EXPERT_COLUMNS[i] for i in active_indices]
-    else:
-        active_test_cols = [f"{m}_prob" for m in active_expert_names]
-
-    # 4. Extract probability tensors
-    p_oof_active = extract_expert_probabilities(df_oof, active_oof_cols)
-    p_test_active = extract_expert_probabilities(df_test_preds, active_test_cols)
-
-    # Resolve target arrays
-    if target_col in df_folds.columns:
-        target_train_arr = df_folds[target_col].to_numpy(dtype=int)
-    elif target_col in df_oof.columns:
-        target_train_arr = df_oof[target_col].to_numpy(dtype=int)
-    elif target_col in df_train.columns:
-        target_train_arr = df_train[target_col].to_numpy(dtype=int)
-    else:
-        raise ValueError(f"Target column '{target_col}' not found in training data.")
-
-    y_train_tensor = torch.tensor(target_train_arr, dtype=torch.float32)
-    y_test_arr = y_test_feat
-
-    # 5. Retrieve latent representations Z from VAE cache
-    z_train, z_test = vae_cache.get_latents(champion.latent_dim)
-
-    # 6. Meta-train 5 fold gating networks
-    n_splits = len(df_folds[fold_col].unique())
-    num_train = len(df_folds)
-    oof_preds = np.full(num_train, np.nan, dtype=np.float32)
-    oof_weights = np.zeros((num_train, len(active_indices)), dtype=np.float32)
-    fold_models: list[MoEGatingNetwork] = []
-
-    for fold_idx in range(n_splits):
-        train_mask = (df_folds[fold_col] != fold_idx).to_numpy()
-        val_mask = (df_folds[fold_col] == fold_idx).to_numpy()
-        val_indices = np.where(val_mask)[0]
-
-        z_tr = z_train[train_mask]
-        p_tr = p_oof_active[train_mask]
-        y_tr = y_train_tensor[train_mask]
-
-        z_val = z_train[val_mask].to(target_device)
-        p_val = p_oof_active[val_mask].to(target_device)
-
-        fold_model = train_single_gating_network(
-            z_train=z_tr,
-            p_train=p_tr,
-            y_train=y_tr,
-            latent_dim=champion.latent_dim,
-            num_experts=len(active_indices),
-            hidden_dim=champion.hidden_dim,
-            dropout_rate=champion.dropout_rate,
-            epochs=epochs,
-            batch_size=batch_size,
-            lr=champion.learning_rate,
-            weight_decay=champion.weight_decay,
-            routing_activation="normalized_sigmoid",
-            device=target_device,
-            seed=seed + fold_idx,
-        )
-
-        fold_model.eval()
-        with torch.no_grad():
-            p_val_moe, w_val = fold_model(z_val, p_val)
-            oof_preds[val_indices] = p_val_moe.detach().cpu().view(-1).numpy()
-            oof_weights[val_indices] = w_val.detach().cpu().numpy()
-
-        fold_models.append(fold_model)
-
-    if np.isnan(oof_preds).any():
-        raise RuntimeError("NaN encountered in MoE OOF predictions.")
-
-    # 7. Calibrate optimal decision threshold T* on OOF predictions
-    oof_preds = np.clip(oof_preds, CLAMP_MIN, CLAMP_MAX)
-    optimal_threshold, oof_f1 = find_optimal_threshold(target_train_arr, oof_preds)
-
-    oof_metrics_default = calculate_metrics(target_train_arr, oof_preds, threshold=0.50)
-    oof_metrics_optimal = calculate_metrics(
-        target_train_arr, oof_preds, threshold=optimal_threshold
-    )
-
-    # 8. Test Cohort Inference with 5-Fold Ensemble
-    z_test_dev = z_test.to(target_device)
-    p_test_dev = p_test_active.to(target_device)
-
-    fold_test_preds: list[np.ndarray] = []
-    fold_test_weights: list[np.ndarray] = []
-
-    for fold_model in fold_models:
-        fold_model.eval()
-        with torch.no_grad():
-            p_test_fold, w_test_fold = fold_model(z_test_dev, p_test_dev)
-            fold_test_preds.append(p_test_fold.detach().cpu().view(-1).numpy())
-            fold_test_weights.append(w_test_fold.detach().cpu().numpy())
-
-    test_preds_ensemble = np.mean(fold_test_preds, axis=0)
-    test_weights_ensemble = np.mean(fold_test_weights, axis=0)
-
-    # Invariant 2: Softmax partition of unity
-    weight_sums = test_weights_ensemble.sum(axis=-1)
-    if not np.allclose(weight_sums, 1.0, atol=1e-5):
-        raise RuntimeError("Invariant 2 violation: Routing weights do not sum to 1.0.")
-    if (test_weights_ensemble < 0.0).any():
-        raise RuntimeError(
-            "Invariant 2 violation: Negative routing weights encountered."
-        )
-
-    # Invariant 3: Convex combination probability bounds
-    p_test_np = p_test_active.numpy()
-    p_min = p_test_np.min(axis=-1) - 1e-4
-    p_max = p_test_np.max(axis=-1) + 1e-4
-    if np.any(test_preds_ensemble < p_min) or np.any(test_preds_ensemble > p_max):
-        raise RuntimeError(
-            "Invariant 3 violation: MoE prediction outside convex expert bounds."
-        )
-
-    test_preds_ensemble = np.clip(test_preds_ensemble, CLAMP_MIN, CLAMP_MAX)
-
-    # 9. Calculate all 7 clinical metrics on untouched test cohort
-    test_metrics_default = calculate_metrics(
-        y_test_arr, test_preds_ensemble, threshold=0.50
-    )
-    test_metrics_optimal = calculate_metrics(
-        y_test_arr, test_preds_ensemble, threshold=optimal_threshold
-    )
-
-    # 10. Compute average routing weights per model
-    mean_active_weights = test_weights_ensemble.mean(axis=0)
-    expert_weights: dict[str, float] = {}
-    for expert_name in BASE_EXPERT_MODELS:
-        if expert_name in active_expert_names:
-            idx = active_expert_names.index(expert_name)
-            expert_weights[expert_name] = float(mean_active_weights[idx])
-        else:
-            expert_weights[expert_name] = 0.0
-
-    # 11. Train final representative single Gate model on all training records
-    final_model = train_single_gating_network(
-        z_train=z_train,
-        p_train=p_oof_active,
-        y_train=y_train_tensor,
-        latent_dim=champion.latent_dim,
-        num_experts=len(active_indices),
-        hidden_dim=champion.hidden_dim,
-        dropout_rate=champion.dropout_rate,
+    evaluator = SubExpertGatingEvaluator(
+        df_train=df_train,
+        df_folds=df_folds,
+        df_oof=df_oof,
+        vae_cache=vae_cache,
+        device=device,
         epochs=epochs,
         batch_size=batch_size,
-        lr=champion.learning_rate,
-        weight_decay=champion.weight_decay,
-        routing_activation="normalized_sigmoid",
-        device=target_device,
+        n_splits=n_splits,
         seed=seed,
+        patient_col=patient_col,
+        fold_col=fold_col,
+        target_col=target_col,
     )
-
-    return {
-        "champion": champion,
-        "optimal_threshold": float(optimal_threshold),
-        "oof_f1": float(oof_f1),
-        "oof_metrics_default": oof_metrics_default,
-        "oof_metrics_optimal": oof_metrics_optimal,
-        "test_metrics_default": test_metrics_default,
-        "test_metrics_optimal": test_metrics_optimal,
-        "test_predictions": test_preds_ensemble,
-        "test_weights": test_weights_ensemble,
-        "expert_weights": expert_weights,
-        "active_experts": active_expert_names,
-        "active_expert_columns": active_oof_cols,
-        "final_model": final_model,
-        "fold_models": fold_models,
-        "oof_predictions": oof_preds,
-    }
+    return evaluator.evaluate_test(
+        chromosome=champion,
+        df_test=df_test,
+        df_test_preds=df_test_preds,
+    )
 
 
 def generate_champion_markdown_report(result: dict[str, Any]) -> str:
@@ -487,35 +265,37 @@ class GeneticArchitectureSearchOrchestrator:
     clinical objectives (maximize OOF PR-AUC, minimize OOF Brier score).
 
     Attributes:
-        population_size: Number of chromosomes per generation (default: 20).
-        generations: Maximum evolutionary generations (default: 10).
+        population_size: Number of chromosomes per generation (default: 50).
+        generations: Maximum evolutionary generations (default: 40).
         tournament_k: Tournament size for crowded selection (default: 3).
-        p_crossover: Crossover probability (default: 0.8).
-        p_mutation: Mutation probability (default: 0.15).
-        patience: Generations without PR-AUC improvement before early stopping.
+        p_crossover: Crossover probability (default: 0.85).
+        p_mutation: Mutation probability (default: 0.20).
+        patience: Generations without PR-AUC improvement before early stopping
+            (default: 10).
+        pr_auc_tolerance: Tolerance window for PR-AUC tie-breaker (default: 1e-4).
         seed: Random seed for reproducibility (default: 42).
     """
 
     def __init__(
         self,
-        population_size: int = 20,
-        generations: int = 10,
+        population_size: int = 50,
+        generations: int = 40,
         tournament_k: int = 3,
-        p_crossover: float = 0.8,
-        p_mutation: float = 0.15,
-        patience: int = 3,
+        p_crossover: float = 0.85,
+        p_mutation: float = 0.20,
+        patience: int = 10,
         pr_auc_tolerance: float = CHAMPION_PR_AUC_DELTA_TOLERANCE,
         seed: int = 42,
     ) -> None:
         """Initialize GeneticArchitectureSearchOrchestrator.
 
         Args:
-            population_size: Population size (must be >= 1).
-            generations: Maximum generations (must be >= 1).
+            population_size: Population size (must be >= 1, default: 50).
+            generations: Maximum generations (must be >= 1, default: 40).
             tournament_k: Tournament selection pool size (must be >= 1).
-            p_crossover: Crossover probability in [0.0, 1.0].
-            p_mutation: Mutation probability in [0.0, 1.0].
-            patience: Early stopping patience (must be >= 1).
+            p_crossover: Crossover probability in [0.0, 1.0] (default: 0.85).
+            p_mutation: Mutation probability in [0.0, 1.0] (default: 0.20).
+            patience: Early stopping patience (must be >= 1, default: 10).
             pr_auc_tolerance: Tolerance window for PR-AUC tie-breaker (default: 1e-4).
             seed: Random seed.
 
@@ -544,8 +324,6 @@ class GeneticArchitectureSearchOrchestrator:
         self.pr_auc_tolerance = pr_auc_tolerance
         self.seed = seed
 
-        import random
-
         self.rng = random.Random(seed)
 
     def select_champion(self, pareto_front: Sequence[Chromosome]) -> Chromosome:
@@ -558,65 +336,6 @@ class GeneticArchitectureSearchOrchestrator:
             Champion Chromosome.
         """
         return select_champion(pareto_front, pr_auc_tolerance=self.pr_auc_tolerance)
-
-    def evaluate_champion_on_test(
-        self,
-        champion: Chromosome,
-        df_train: pd.DataFrame,
-        df_folds: pd.DataFrame,
-        df_test: pd.DataFrame,
-        df_oof: pd.DataFrame,
-        df_test_preds: pd.DataFrame,
-        vae_cache: DynamicVAELatentCache,
-        device: str | torch.device | None = None,
-        epochs: int = 30,
-        batch_size: int = 64,
-        seed: int | None = None,
-        patient_col: str = "PatientID",
-        fold_col: str = "fold",
-        target_col: str = "is_death_3yr",
-    ) -> dict[str, Any]:
-        """Evaluate Champion Chromosome on test cohort.
-
-        Delegates to module-level evaluate_champion_on_test.
-
-        Args:
-            champion: Designated Champion Chromosome.
-            df_train: Training cohort tabular features DataFrame.
-            df_folds: Cross-validation fold assignment DataFrame.
-            df_test: Untouched test cohort tabular features DataFrame.
-            df_oof: Out-of-fold probability predictions from 11 baseline models.
-            df_test_preds: Test-set probability predictions from 11 baseline models.
-            vae_cache: Dynamic on-demand TabularVAE latent cache instance.
-            device: Execution device (CPU or CUDA). Defaults to None.
-            epochs: Gating network training epochs per fold (default: 30).
-            batch_size: Mini-batch size for Adam optimization (default: 64).
-            seed: Random seed for reproducibility. If None, uses orchestrator seed.
-            patient_col: Column name identifying unique patients (default: 'PatientID').
-            fold_col: Column name identifying fold partitions (default: 'fold').
-            target_col: Column name identifying binary target (default: 'is_death_3yr').
-
-        Returns:
-            Dictionary containing comprehensive evaluation metrics, calibrated
-            threshold, predictions, routing weights, and trained models.
-        """
-        actual_seed = seed if seed is not None else self.seed
-        return evaluate_champion_on_test(
-            champion=champion,
-            df_train=df_train,
-            df_folds=df_folds,
-            df_test=df_test,
-            df_oof=df_oof,
-            df_test_preds=df_test_preds,
-            vae_cache=vae_cache,
-            device=device,
-            epochs=epochs,
-            batch_size=batch_size,
-            seed=actual_seed,
-            patient_col=patient_col,
-            fold_col=fold_col,
-            target_col=target_col,
-        )
 
     def run_search(
         self,
